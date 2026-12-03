@@ -213,7 +213,7 @@ jobs:
         with:
           repository: leptris/teptris
           path: libteptris-src
-          ref: v0.3.33
+          ref: v0.3.34
 
       - uses: actions/setup-python@v7
         with:
