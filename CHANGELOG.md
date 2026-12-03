@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.34.0 (2026-12-03)
+
+- **Engine v0.3.34**: the IDNA map pool is emitted as
+  compiler-concatenated 4 KB literals instead of one ~17 KB string -
+  MSVC caps a single literal (C2026 "string too big") and the
+  one-literal form blocked every MSVC-linked consumer. The pool is
+  byte-identical; the generator chunks at the source (teptris#221).
+  Version = {engine 0.3.34}.{iteration 0}; every engine ref moves in
+  the same PR (family law). No binding-source changes.
+
 ## 0.3.33.1 (2026-11-24)
 
 - **The plan face over the rs/ts spec shape** (#173): `plan_build(rows) -> Plan`
