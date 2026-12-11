@@ -194,8 +194,8 @@ jobs:
           # the v3->v4 bump pattern), uncomment the two cells below,
           # and let one full run prove every cell. The glibc floor
           # gate and the in-container smokes need no other changes.
-          # - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686, i686_image: "quay.io/pypa/manylinux_2_28_i686:2026.11.21-1" }
-          # - { os: ubuntu-latest,     builds: cp312-musllinux_i686, archs: i686 }
+          - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686 }
+          - { os: ubuntu-latest,     builds: cp312-musllinux_i686, archs: i686 }
           - { os: ubuntu-24.04-arm,  builds: cp310-manylinux_aarch64 cp311-manylinux_aarch64 cp312-manylinux_aarch64 cp313-manylinux_aarch64 cp314-manylinux_aarch64 cp314t-manylinux_aarch64 }
           - { os: ubuntu-24.04-arm,  builds: cp310-musllinux_aarch64 cp311-musllinux_aarch64 cp312-musllinux_aarch64 cp313-musllinux_aarch64 cp314-musllinux_aarch64 cp314t-musllinux_aarch64 }
           - { os: macos-latest,      builds: cp310-macosx_arm64 cp311-macosx_arm64 cp312-macosx_arm64 cp313-macosx_arm64 cp314-macosx_arm64 cp314t-macosx_arm64 }
@@ -235,7 +235,7 @@ jobs:
         run: docker run --privileged --rm tonistiigi/binfmt --install arm,ppc64le,s390x,riscv64
 
       - name: cibuildwheel (cp310-cp314t)
-        uses: pypa/cibuildwheel@v4.3.1
+        uses: pypa/cibuildwheel@v4.3.5
         env:
           CIBW_BUILD: ${{ matrix.builds }}
           # i686 image reference history (teptris-py#168, cells
