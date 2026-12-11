@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.34.1 (2026-12-11)
+
+- **musllinux_i686 joins the wheel matrix** (#168 partial resume): the
+  suspended i686 musl cell builds and passes its in-container
+  smoke+hammer again (cibuildwheel v4.3.5). manylinux_i686 stays
+  suspended with sharper evidence - its container now pulls and runs,
+  but PyPI is unreachable from inside the 32-bit manylinux container
+  (pip reports `from versions: none` for cmake, whose i686 wheels
+  exist), and the dnf mirrors are unreachable too; the musl sibling
+  reaches PyPI in the same runs. The sdist covers glibc i686.
+- Engine pin unchanged (v0.3.34; family law: version =
+  {engine 0.3.34}.{iteration 1}). No binding-source changes.
+
 ## 0.3.34.0 (2026-12-03)
 
 - **Engine v0.3.34**: the IDNA map pool is emitted as
