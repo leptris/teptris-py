@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.3.9.1 → 0.3.33.0 (2026-10-25 → 2026-11-23; retro)
+
+The per-release changelog lapsed at 0.3.8.1 for ~25 releases; this
+section backfills the line. Per-release detail lives in the engine's
+CHANGELOG (each version = the engine pin it declares) and in the git
+history; dates are the ride/release commit dates.
+
+- **0.3.9.1** — engine v0.3.9 (inline-table pair separators).
+- **0.3.10.1** — engine v0.3.10 (empty-key emission).
+- **0.3.11.1** — writer grammar v0.3.11 (array elements carry no key op).
+- **0.3.12.1** — engine v0.3.12 (CRLF normalization + the dotted-key depth ceiling).
+- **0.3.12.2** — nesting past the engine ceiling raises a named error.
+- **0.3.14.0** — engine v0.3.14 (the format-preserving edit).
+- **0.3.15.0** — engine v0.3.15 (HH:MM at true EOF overread — the nightly fuzz find).
+- **0.3.16.0** — engine v0.3.16 (editor v2; the `teptris.edit` surface).
+- **0.3.17.0** — engine v0.3.17 (edit v3: dotted lines under a section).
+- **0.3.18.0** — engine v0.3.18 (the ledger release).
+- **0.3.19.0** — engine v0.3.19 (the contracts documented).
+- **0.3.19.1** — the schema tests run under unittest.
+- **0.3.20.0** — the schema face: `compile_schema` / `Schema.validate` over engine 0.3.20.
+- **0.3.21.0** — engine 0.3.21 (the taplo parity surface).
+- **0.3.22.0** — engine 0.3.22 (the 2026 SOTA surface).
+- **0.3.23.0** — engine 0.3.23 (the built-in metaschemas).
+- **0.3.24.0** — engine 0.3.24 (the Unicode property escapes).
+- **0.3.25.0** — engine 0.3.25 (dialect-gated format/content).
+- **0.3.26.0** — engine 0.3.26 (the long-tail escape fix).
+- **0.3.27.0** — engine 0.3.27 (dumps ride).
+- **0.3.28.0** — engine 0.3.28 (inline keys).
+- **0.3.29.0** — engine 0.3.29.
+- **0.3.30.0** — engine 0.3.30.
+- **0.3.31.0** — engine 0.3.31 (the win32 ryu fix); riscv64, i686 and win32 join the platform matrix.
+- **0.3.32.0** — engine 0.3.32 (wheel pins and version).
+- **0.3.33.0** — engine 0.3.33 (the noipa removal unbreaks the LTO link).
+
 ## 0.3.34.1 (2026-12-11)
 
 - **musllinux_i686 joins the wheel matrix** (#168 partial resume): the
