@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.36.0 (2026-12-13)
+
+- **Engine v0.3.36**: a string `$id` beginning with `/` no longer
+  crashes a base-less compile (teptris_uri_join's network-path branch
+  read the NULL base - the extended lane's second find, one day after
+  its first). Version = {engine 0.3.36}.{iteration 0}; every engine
+  ref moves in the same PR (family law). No binding-source changes.
+
 ## 0.3.35.0 (2026-12-12)
 
 - **Engine v0.3.35**: a non-string `$id` in a schema is rejected with
