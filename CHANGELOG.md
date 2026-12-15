@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.37.0 (2026-12-15)
+
+- **Engine v0.3.37**: emit and writer fast paths — the shared writer
+  layer gains a bare-key direct path, a two-digit integer writer and a
+  single-reserve literal-string write; the document emitter runs one
+  child pass on section-less tables and pre-sizes the output from the
+  parse input; the streaming writer recycles section frames through a
+  freelist. C emit 281-906 MB/s (was 262-757); competitor pins refresh
+  to toml11 v4.4.0 / tomlplusplus v3.5.1; ledger run 7 + the B5 update.
+  Version = {engine 0.3.37}.{iteration 0}; every engine ref moves in
+  the same PR (family law). No binding-source changes.
+
 ## 0.3.36.0 (2026-12-13)
 
 - **Engine v0.3.36**: a string `$id` beginning with `/` no longer
