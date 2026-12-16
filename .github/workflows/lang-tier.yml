@@ -57,3 +57,9 @@ jobs:
 
       - name: Bench teptris vs tomllib/tomlkit/rtoml
         run: python3 benchmark/lang_tier.py corpus 12
+
+      - name: Install the dump competitor
+        run: python3 -m pip install -q tomli-w
+
+      - name: Bench the dumps tier
+        run: python3 benchmark/dump_tier.py corpus 40
