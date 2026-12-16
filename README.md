@@ -60,25 +60,30 @@ Compile failures raise `ValueError` carrying the engine's diag JSON
 
 ## Performance (end-to-end, Python tier)
 
-Best-of-12 runs on a GitHub ubuntu-latest runner (python 3.12),
-2026-09-21, over the generated bench corpus (~700 KB per shape). The
-full per-shape table regenerates on every main push via the
-`lang-tier` lane.
+Best-of-12 runs on a GitHub Actions ubuntu-26.04 runner (Python
+3.12.16), 2026-12-16, engine v0.3.38, over the generated bench corpus.
+The full per-shape tables regenerate on every main push via the
+`lang-tier` lane (parse, dumps and native roundtrip tiers).
 
 | Shape | teptris | tomllib (stdlib) | tomlkit (pure) | rtoml (rust) |
 | --- | --- | --- | --- | --- |
-| array_heavy | 6.8 ms / 107 MB/s | 236 ms / 3.1 MB/s | 1,740 ms / 0.4 MB/s | 34 ms / 21 MB/s |
-| cargo_like | 3.8 ms / 94 MB/s | 100 ms / 3.5 MB/s | 1,074 ms / 0.3 MB/s | 18 ms / 20 MB/s |
-| datetime_heavy | 26.1 ms / 41 MB/s | 227 ms / 4.8 MB/s | 1,680 ms / 0.6 MB/s | 40 ms / 27 MB/s |
-| deep_tables | 2.2 ms / 109 MB/s | 82 ms / 3.0 MB/s | 14,713 ms / 0.0 MB/s | 13 ms / 18 MB/s |
-| mixed | 5.5 ms / 80 MB/s | 150 ms / 2.9 MB/s | 1,385 ms / 0.3 MB/s | 27 ms / 16 MB/s |
-| scalar_float | 12.7 ms / 115 MB/s | 310 ms / 4.7 MB/s | 2,243 ms / 0.7 MB/s | 61 ms / 24 MB/s |
-| scalar_int | 11.8 ms / 108 MB/s | 300 ms / 4.3 MB/s | 2,038 ms / 0.6 MB/s | 54 ms / 24 MB/s |
+| array_heavy | 4.23 ms / 170.2 MB/s | 136.98 ms / 5.3 MB/s | 1034.99 ms / 0.7 MB/s | 7.42 ms / 97.1 MB/s |
+| cargo_like | 3.16 ms / 112.2 MB/s | 60.04 ms / 5.9 MB/s | 619.09 ms / 0.6 MB/s | 6.07 ms / 58.4 MB/s |
+| datetime_heavy | 6.66 ms / 162.6 MB/s | 129.01 ms / 8.4 MB/s | 991.62 ms / 1.1 MB/s | 30.86 ms / 35.1 MB/s |
+| deep_tables | 1.82 ms / 133.2 MB/s | 48.65 ms / 5.0 MB/s | 9267.01 ms / 0.0 MB/s | 4.27 ms / 56.9 MB/s |
+| mixed | 4.10 ms / 106.4 MB/s | 83.17 ms / 5.2 MB/s | 803.95 ms / 0.5 MB/s | 8.81 ms / 49.5 MB/s |
+| scalar_float | 10.08 ms / 145.5 MB/s | 183.65 ms / 8.0 MB/s | 1290.33 ms / 1.1 MB/s | 27.96 ms / 52.5 MB/s |
+| scalar_int | 9.30 ms / 137.2 MB/s | 174.94 ms / 7.3 MB/s | 1198.36 ms / 1.1 MB/s | 25.07 ms / 50.9 MB/s |
+| scalar_string | 5.66 ms / 229.4 MB/s | 110.65 ms / 11.7 MB/s | 532.52 ms / 2.4 MB/s | 10.42 ms / 124.5 MB/s |
+| table_heavy | 8.56 ms / 131.2 MB/s | 205.84 ms / 5.5 MB/s | 2053.76 ms / 0.5 MB/s | 28.11 ms / 40.0 MB/s |
 
-End to end (parse + materialize into Python objects): **4.8-6x rtoml**
-(the rust-backed incumbent), **19-42x the stdlib's tomllib**, and
-**hundreds of times tomlkit** per shape. rtoml numbers include its
-own object construction; both libraries materialize fully.
+End to end (parse + materialize into Python objects): **1.8-4.6x
+rtoml** (the rust-backed incumbent), **18-32x the stdlib's tomllib**,
+and 94-5,092x tomlkit per shape. On writes (best-of-40, same run):
+`dumps` wins **9 of 9 shapes against rtoml** (1.37-3.86x) and beats
+tomli-w 11-32x and tomlkit 17-105x; the retained-document roundtrip
+(`loads_doc` + `dumps_doc`) wins 9 of 9 at 3.0-14.0x rtoml's dict
+roundtrip.
 
 ## Packaging
 
