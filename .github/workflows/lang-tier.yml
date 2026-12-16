@@ -63,3 +63,6 @@ jobs:
 
       - name: Bench the dumps tier
         run: python3 benchmark/dump_tier.py corpus 40
+
+      - name: Bench the native roundtrip tier
+        run: python3 benchmark/native_tier.py corpus 40
