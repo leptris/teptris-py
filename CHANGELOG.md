@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.38.0 (2026-12-16)
+
+- **Engine v0.3.38**: emit/writer second fast-path round — cached
+  section paths in the streaming writer, zero-copy pending keys,
+  pre-sized writer output, SIMD literal-string scan, one-pass
+  bare-key/literal writes.
+- **dumps encoder**: one reserve + raw span write per writer op
+  (the per-byte ob_put path was the array-heavy dump cost): the last
+  Python dump cell behind rtoml flips. Version = {engine 0.3.38};
+  every engine ref moves in the same PR (family law).
+
 ## 0.3.37.0 (2026-12-15)
 
 - **Engine v0.3.37**: emit and writer fast paths — the shared writer
