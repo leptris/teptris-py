@@ -849,57 +849,61 @@ static void ob_reserve(obuf *b, size_t extra) {
     b->cap = ncap;
 }
 
-static void ob_put(obuf *b, const void *s, size_t n) {
-    ob_reserve(b, n);
-    if (!b->err) {
-        memcpy(b->p + b->len, s, n);
-        b->len += n;
+/* one capacity check + a raw span write per op: the per-byte ob_put
+ * calls that built every op byte-by-byte were the encoder's whole
+ * cost on the array-heavy shape (94k ints = one reserve each) */
+static inline uint8_t *ob_take(obuf *b, size_t n) {
+    if (b->err) return NULL;
+    if (b->len + n > b->cap) {
+        ob_reserve(b, n);
+        if (b->err) return NULL;
     }
+    uint8_t *q = b->p + b->len;
+    b->len += n;
+    return q;
 }
 
-static void ob_byte(obuf *b, uint8_t c) { ob_put(b, &c, 1); }
+static inline void wr_le32(uint8_t *q, uint32_t v) {
+    q[0] = (uint8_t)v;
+    q[1] = (uint8_t)(v >> 8);
+    q[2] = (uint8_t)(v >> 16);
+    q[3] = (uint8_t)(v >> 24);
+}
+
+static inline void wr_le64(uint8_t *q, uint64_t v) {
+    for (int i = 0; i < 8; i++) q[i] = (uint8_t)(v >> (8 * i));
+}
+
+static inline void ob_byte(obuf *b, uint8_t c) {
+    uint8_t *q = ob_take(b, 1);
+    if (q) *q = c;
+}
 
 static void ob_key(obuf *b, const char *k, size_t klen) {
-    ob_byte(b, 0x01);
-    ob_byte(b, (uint8_t)klen);
-    if (klen) ob_put(b, k, klen);
-}
-
-static void ob_u32(obuf *b, uint32_t v) {
-    ob_put(b, &(uint8_t){(uint8_t)v}, 1);
-    ob_put(b, &(uint8_t){(uint8_t)(v >> 8)}, 1);
-    ob_put(b, &(uint8_t){(uint8_t)(v >> 16)}, 1);
-    ob_put(b, &(uint8_t){(uint8_t)(v >> 24)}, 1);
-}
-
-static void ob_i64(obuf *b, int64_t v) {
-    ob_reserve(b, 8);
-    if (b->err) return;
-    uint64_t u;
-    memcpy(&u, &v, 8);
-    for (int i = 0; i < 8; i++) b->p[b->len + i] = (uint8_t)(u >> (8 * i));
-    b->len += 8;
+    uint8_t *q = ob_take(b, 2 + klen);
+    if (!q) return;
+    q[0] = 0x01;
+    q[1] = (uint8_t)klen;
+    if (klen) memcpy(q + 2, k, klen);
 }
 
 static void ob_dt(obuf *b, uint8_t kind, const teptris_datetime *dt) {
-    ob_reserve(b, 27); /* 1 op + 1 kind + i64 year + 5 + u32 ns + i64 off */
-    if (b->err) return;
-    uint8_t *o = b->p + b->len;
+    uint8_t *o = ob_take(b, 27); /* 1 op + 1 kind + i64 year + 5 + u32 ns + i64 off */
+    if (!o) return;
     o[0] = 0x07;
     o[1] = kind;
     int64_t yr = dt->year, off = dt->offset_seconds;
     uint64_t u;
     memcpy(&u, &yr, 8);
-    for (int i = 0; i < 8; i++) o[2 + i] = (uint8_t)(u >> (8 * i));
+    wr_le64(o + 2, u);
     o[10] = dt->month;
     o[11] = dt->day;
     o[12] = dt->hour;
     o[13] = dt->minute;
     o[14] = dt->second;
-    memcpy(o + 15, &dt->nanosecond, 4);
+    wr_le32(o + 15, dt->nanosecond);
     memcpy(&u, &off, 8);
-    for (int i = 0; i < 8; i++) o[19 + i] = (uint8_t)(u >> (8 * i));
-    b->len += 27;
+    wr_le64(o + 19, u);
 }
 
 static int w_scalar(obuf *b, const char *key, size_t klen, PyObject *v) {
@@ -916,26 +920,38 @@ static int w_scalar(obuf *b, const char *key, size_t klen, PyObject *v) {
     if (PyLong_Check(v)) {
         long long i = PyLong_AsLongLong(v);
         if (i == -1 && PyErr_Occurred()) return -1;
-        ob_byte(b, 0x03);
-        ob_i64(b, (int64_t)i);
+        uint8_t *q = ob_take(b, 9);
+        if (q) {
+            q[0] = 0x03;
+            int64_t sv = (int64_t)i;
+            uint64_t u;
+            memcpy(&u, &sv, 8);
+            wr_le64(q + 1, u);
+        }
         return 0;
     }
     if (PyFloat_Check(v)) {
         double d = PyFloat_AsDouble(v);
         if (d == -1.0 && PyErr_Occurred()) return -1;
-        ob_byte(b, 0x04);
-        uint64_t u;
-        memcpy(&u, &d, 8);
-        for (int i = 0; i < 8; i++) ob_byte(b, (uint8_t)(u >> (8 * i)));
+        uint8_t *q = ob_take(b, 9);
+        if (q) {
+            q[0] = 0x04;
+            uint64_t u;
+            memcpy(&u, &d, 8);
+            wr_le64(q + 1, u);
+        }
         return 0;
     }
     if (PyUnicode_Check(v)) {
         Py_ssize_t n;
         const char *p = w_key_borrow(v, &n);
         if (!p) return -1;
-        ob_byte(b, 0x02);
-        ob_u32(b, (uint32_t)n);
-        ob_put(b, p, (size_t)n);
+        uint8_t *q = ob_take(b, 5 + (size_t)n);
+        if (q) {
+            q[0] = 0x02;
+            wr_le32(q + 1, (uint32_t)n);
+            if (n) memcpy(q + 5, p, (size_t)n);
+        }
         return 0;
     }
     /* datetime first: datetime subclasses date - mirror put_scalar's
@@ -1117,6 +1133,10 @@ static PyObject *dumps_writer(PyObject *obj) {
     obuf b = {NULL, 0, 0, 0};
     int rc = w_table_scalars(&b, obj);
     if (rc == 0) rc = w_table_members(&b, obj);
+    if (rc == 0 && b.err) {
+        PyMem_Free(b.p);
+        return PyErr_NoMemory();
+    }
     if (rc == 0) {
         ob_byte(&b, 0x00); /* END */
         teptris_writer *w = teptris_writer_new();
