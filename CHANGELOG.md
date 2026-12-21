@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.39.0 (2026-12-21)
+
+- **Engine v0.3.39**: emit string-style option
+  (`teptris_emit_options.string_style`, `teptris_document_emit_ex`,
+  `teptris_writer_new_ex`): `TEPTRIS_STRING_STYLE_BASIC` emits every
+  string value and quoted key as a basic double-quoted string with
+  Ruby toml-rb's escaping; the default literal-first output stays
+  byte-identical. Version = {engine 0.3.39}; every engine ref moves in
+  the same PR (family law). No binding-source changes.
+
 ## 0.3.38.0 (2026-12-16)
 
 - **Engine v0.3.38**: emit/writer second fast-path round — cached
