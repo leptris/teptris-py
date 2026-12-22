@@ -339,8 +339,10 @@ jobs:
           assert teptris.loads(teptris.dumps(o)) == o
           print('i686 offline smoke ok')
           PY
+          IMG=$(docker image ls --digests --format '{{.Repository}}@{{.Digest}}' | grep 'manylinux2014_i686@sha256' | head -1)
+          test -n "$IMG"
           docker run --rm --volume "$PWD":/io --workdir /io \
-            quay.io/pypa/manylinux2014_i686 \
+            "$IMG" \
             sh -c "/opt/python/cp312-cp312/bin/pip install -q --no-index --no-deps $WHEEL && /opt/python/cp312-cp312/bin/python /io/i686-smoke.py"
 
       - uses: actions/upload-artifact@v7
