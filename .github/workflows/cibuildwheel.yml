@@ -201,7 +201,7 @@ jobs:
           # compiled directly with the container's cc in
           # CIBW_BEFORE_ALL_LINUX (TEPTRIS_LINUX_DIRECT=1: no pip, no
           # cmake, no PGO).
-          - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686, manylinux_i686: manylinux2014, linux_direct: 1, frontend: "build; args: -n" }
+          - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686, manylinux_i686: manylinux2014, linux_direct: 1, frontend: "build; args: -n", test_skip: 1 }
           - { os: ubuntu-latest,     builds: cp312-musllinux_i686, archs: i686 }
           - { os: ubuntu-24.04-arm,  builds: cp310-manylinux_aarch64 cp311-manylinux_aarch64 cp312-manylinux_aarch64 cp313-manylinux_aarch64 cp314-manylinux_aarch64 cp314t-manylinux_aarch64 }
           - { os: ubuntu-24.04-arm,  builds: cp310-musllinux_aarch64 cp311-musllinux_aarch64 cp312-musllinux_aarch64 cp313-musllinux_aarch64 cp314-musllinux_aarch64 cp314t-musllinux_aarch64 }
@@ -246,6 +246,10 @@ jobs:
         if: matrix.archs
         run: docker run --privileged --rm tonistiigi/binfmt --install arm,ppc64le,s390x,riscv64
 
+      - name: Vendor the build deps the network-dead i686 container cannot fetch
+        if: matrix.linux_direct == 1
+        run: python3 -m pip download -q --no-deps setuptools wheel -d vendored-wheels
+
       - name: cibuildwheel (cp310-cp314t)
         uses: pypa/cibuildwheel@v4.3.5
         env:
@@ -254,6 +258,10 @@ jobs:
           # would fetch setuptools from PyPI, which the 32-bit container
           # cannot reach; the image's own setuptools serves the build
           CIBW_BUILD_FRONTEND: ${{ matrix.frontend || 'build' }}
+          # the i686 cell skips cibuildwheel's venv test (pip install
+          # virtualenv needs PyPI, which the container cannot reach);
+          # the offline smoke below proves the wheel instead
+          CIBW_TEST_SKIP: ${{ matrix.test_skip == 1 && '*' || '-' }}
           # i686 glibc rides the manylinux2014 image (glibc 2.17,
           # semalume-shape) - only the i686 matrix cell builds it.
           # cibuildwheel v4 REMOVED the cpython-freethreading enable
@@ -281,6 +289,7 @@ jobs:
           # there).
           CIBW_ENVIRONMENT_WINDOWS: ${{ (runner.arch != 'ARM64' && !contains(matrix.builds, 'win32')) && 'TEPTRIS_INCLUDE=libteptris-src/src/include TEPTRIS_LIBDIR=libteptris-src/bstatic/src TEPTRIS_MSVC_PGO=1 TEPTRIS_PGD=libteptris-src/bpgd/train.pgd' || 'TEPTRIS_INCLUDE=libteptris-src/src/include TEPTRIS_LIBDIR=libteptris-src/bstatic/src' }}
           CIBW_BEFORE_BUILD: >-
+            if [ "${TEPTRIS_LINUX_DIRECT:-0}" = "1" ]; then pip install -q --no-index --no-deps vendored-wheels/*.whl; fi &&
             rm -rf src/teptris/_engine &&
             cp -r libteptris-src/src src/teptris/_engine &&
             cp -r libteptris-src/src src/teptris/_engine/src &&
@@ -316,6 +325,24 @@ jobs:
             o = teptris.loads('t = 07:32\n[m]\nk = 1.5\n');
             assert teptris.loads(teptris.dumps(o)) == o;
             print('smoke+hammer ok')"
+      - name: Offline smoke the i686 wheel (no venv: the container cannot reach PyPI)
+        if: matrix.linux_direct == 1
+        run: |
+          set -eux
+          WHEEL=$(find wheelhouse -name '*manylinux*686*.whl')
+          test -n "$WHEEL"
+          cat > i686-smoke.py <<'PY'
+          import teptris
+          d = teptris.loads('x = 1979-05-27T07:32:00-07:00')
+          assert d['x'].utcoffset().total_seconds() == -25200
+          o = teptris.loads('t = 07:32\n[m]\nk = 1.5\n')
+          assert teptris.loads(teptris.dumps(o)) == o
+          print('i686 offline smoke ok')
+          PY
+          docker run --rm --volume "$PWD":/io --workdir /io \
+            quay.io/pypa/manylinux2014_i686 \
+            sh -c "/opt/python/cp312-cp312/bin/pip install -q --no-index --no-deps $WHEEL && /opt/python/cp312-cp312/bin/python /io/i686-smoke.py"
+
       - uses: actions/upload-artifact@v7
         with:
           name: wheels-${{ matrix.os }}-${{ strategy.job-index }}
