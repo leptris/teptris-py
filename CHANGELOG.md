@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.39.1 (2026-12-22)
+
+- **Wheel matrix parity with semalume**: macOS wheels are now
+  `universal2` (x86_64 + arm64 in one wheel, replacing the split
+  x86_64/arm64 cells) and manylinux2014 `i686` is restored (built in
+  the manylinux2014_i686 image with a direct cc engine compile — the
+  32-bit manylinux_2_28 container cannot reach PyPI for cmake/ninja).
+  The full platform matrix: manylinux2014 x86_64/aarch64/armv7l/i686/
+  ppc64le/s390x, musllinux_1_2 x86_64/aarch64/armv7l/i686, macOS
+  universal2, win32/win_amd64/win_arm64 (+ riscv64 cp312 kept).
+  verify-doctrine now asserts the required platform families and that
+  every macOS wheel is a fat universal2 Mach-O with both slices.
+  Version = {engine 0.3.39}.{iteration 1}; no binding-source changes.
+
 ## 0.3.39.0 (2026-12-21)
 
 - **Engine v0.3.39**: emit string-style option

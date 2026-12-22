@@ -78,7 +78,7 @@ jobs:
       - name: Verify the doctrine halves in every artifact
         run: |
           python - <<'PY'
-          import glob, tarfile, zipfile
+          import glob, os, struct, tarfile, zipfile
           wheels = glob.glob("artifacts/*.whl")
           assert wheels, "no wheel artifacts"
           for w in wheels:
@@ -97,6 +97,32 @@ jobs:
           assert len(sources) >= 20, f"{sdists[0]}: only {len(sources)} engine sources"
           assert any(n.endswith("setup.py") for n in names), "setup.py missing from sdist"
           print(f"doctrine OK {sdists[0]}: {len(sources)} sources")
+
+          # Platform matrix parity with semalume (owner list 2026-12-21):
+          # every required platform family carries a wheel; macOS is
+          # universal2 and its binary is a fat Mach-O with both slices.
+          names = [os.path.basename(w) for w in wheels]
+          required = ["universal2",
+                      "manylinux2014_x86_64", "manylinux2014_aarch64",
+                      "manylinux2014_armv7l", "manylinux2014_i686",
+                      "manylinux2014_ppc64le", "manylinux2014_s390x",
+                      "musllinux_1_2_x86_64", "musllinux_1_2_aarch64",
+                      "musllinux_1_2_armv7l", "musllinux_1_2_i686",
+                      "win32", "win_amd64", "win_arm64"]
+          for token in required:
+              assert any(token in n for n in names), f"wheel matrix missing {token}"
+          mac = [w for w in wheels if "-macosx_" in os.path.basename(w)]
+          assert mac, "no macOS wheel"
+          assert all("universal2" in os.path.basename(w) for w in mac), "a macOS wheel is not universal2"
+          for w in mac:
+              z = zipfile.ZipFile(w)
+              binary = [n for n in z.namelist() if "_native" in n and n.endswith(".so")][0]
+              data = z.read(binary)
+              assert data[:4] in (b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca"), f"{w}: not a fat Mach-O"
+              nfat = struct.unpack(">I", data[4:8])[0]
+              archs = {struct.unpack(">i", data[8 + 20 * i:12 + 20 * i])[0] for i in range(nfat)}
+              assert {0x01000007, 0x0100000C} <= archs, f"{w}: Mach-O slices {sorted(archs)}"
+          print(f"matrix OK: {len(required)} required platform families; {len(mac)} universal2 wheels carry x86_64+arm64")
           PY
 
   # The publish SET (teptris-py#172): wheels + sdist are ONE delivery
@@ -167,47 +193,24 @@ jobs:
           # riscv64: qemu binfmt (the slowest leg - one minor only);
           # i686 runs 32-bit containers on the x86_64 kernel, no binfmt
           - { os: ubuntu-latest,     builds: cp312-manylinux_riscv64, archs: riscv64 }
-          # i686 cells SUSPENDED (teptris-py#168): the runner host
-          # cannot pull the manylinux_2_28_i686 images from quay.
-          # Evidence: 5 rounds, 4 reference strategies, all failing
-          # while sibling quay pulls (musllinux_1_2_i686, riscv64,
-          # ppc64le, s390x) pass in the SAME runs —
-          #   1. cibuildwheel v4.3.1's baked digest 72e885... (GC'd:
-          #      quay's manifest API 404s it, verified 2026-11-24)
-          #   2. the dated tag 2026.11.21-1, verified live via the
-          #      quay API immediately before the pull - still "No
-          #      such image" from the runner
-          #   3. :latest (PR #169), same failure, both cpython and
-          #      pypy lookups overridden
-          #   4. pip INSIDE the i686 container could not resolve
-          #      pypi.org while it ran (Name or service not known)
-          # The registry itself is healthy: the dated tags and the
-          # digests newer cibuildwheel trains pin (v4.3.5: 2026.10.26-1,
-          # main: 2026.11.14-1) all serve HTTP 200 from the manifest
-          # API - the failure is the runner-host's pull path for THIS
-          # quay repository, not the images and not our config.
-          # The sdist covers i686 by compiling at install; the
-          # 0.3.31.0 i686 wheels remain on PyPI.
-          # RESUME (re-enable note): when the pulls heal, bump the
-          # cibuildwheel train first (v4.3.1 -> current; its baked
-          # i686 pin carries a live digest - verify the whole matrix,
-          # the v3->v4 bump pattern), uncomment the two cells below,
-          # and let one full run prove every cell. The glibc floor
-          # gate and the in-container smokes need no other changes.
-          # manylinux_i686 stays SUSPENDED, with sharper evidence
-          # (2026-12-11, cibw v4.3.5): the quay pull HEALED - the
-          # container runs - but PyPI is unreachable from INSIDE the
-          # 32-bit manylinux container (Python 3.9.25, pip 26.0.1:
-          # "from versions: none" for cmake, whose manylinux2014_i686
-          # wheels exist), and dnf's mirrors are unreachable too. The
-          # musllinux_1_2_i686 sibling reaches PyPI in the same runs.
-          # The sdist covers i686 glibc by compiling at install.
-          # - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686 }
+          # i686 glibc (manylinux2014_i686 - the semalume-shape tag).
+          # teptris-py#168 suspended the cell: the default
+          # manylinux_2_28_i686 32-bit container cannot reach PyPI/dnf
+          # from inside (quay pull later healed, network did not). The
+          # manylinux2014 image is the build base and the engine is
+          # compiled directly with the container's cc in
+          # CIBW_BEFORE_ALL_LINUX (TEPTRIS_LINUX_DIRECT=1: no pip, no
+          # cmake, no PGO).
+          - { os: ubuntu-latest,     builds: cp312-manylinux_i686, archs: i686, manylinux_i686: manylinux2014, linux_direct: 1 }
           - { os: ubuntu-latest,     builds: cp312-musllinux_i686, archs: i686 }
           - { os: ubuntu-24.04-arm,  builds: cp310-manylinux_aarch64 cp311-manylinux_aarch64 cp312-manylinux_aarch64 cp313-manylinux_aarch64 cp314-manylinux_aarch64 cp314t-manylinux_aarch64 }
           - { os: ubuntu-24.04-arm,  builds: cp310-musllinux_aarch64 cp311-musllinux_aarch64 cp312-musllinux_aarch64 cp313-musllinux_aarch64 cp314-musllinux_aarch64 cp314t-musllinux_aarch64 }
-          - { os: macos-latest,      builds: cp310-macosx_arm64 cp311-macosx_arm64 cp312-macosx_arm64 cp313-macosx_arm64 cp314-macosx_arm64 cp314t-macosx_arm64 }
-          - { os: macos-15-intel,    builds: cp310-macosx_x86_64 cp311-macosx_x86_64 cp312-macosx_x86_64 cp313-macosx_x86_64 cp314-macosx_x86_64 cp314t-macosx_x86_64 }
+          # macOS universal2: one wheel carries x86_64 + arm64 (the
+          # semalume-shape platform list). Built on the arm64 runner;
+          # cibuildwheel cross-compiles the x86_64 slice; the engine
+          # archive is lipo'd from a PGO native slice + plain cross
+          # slice in ci-lib-build.sh.
+          - { os: macos-latest,      builds: cp310-macosx_universal2 cp311-macosx_universal2 cp312-macosx_universal2 cp313-macosx_universal2 cp314-macosx_universal2 cp314t-macosx_universal2, macos_archs: universal2 }
           - { os: windows-latest,    builds: cp310-win_amd64 cp311-win_amd64 cp312-win_amd64 cp313-win_amd64 cp314-win_amd64 cp314t-win_amd64 }
           - { os: windows-11-arm,    builds: cp310-win_arm64 cp311-win_arm64 cp312-win_arm64 cp313-win_arm64 cp314-win_arm64 cp314t-win_arm64 }
           # 32-bit windows: x86 MSVC archive, plain link (no PGO - the
@@ -236,6 +239,7 @@ jobs:
         shell: bash
         env:
           TEPTRIS_MSVC_ARCH: ${{ matrix.msvc_arch || '' }}
+          TEPTRIS_MACOS_UNIVERSAL: ${{ matrix.macos_archs == 'universal2' && '1' || '' }}
         run: bash scripts/ci-lib-build.sh
 
       - name: Ensure binfmt handlers for the emulated arches
@@ -246,26 +250,23 @@ jobs:
         uses: pypa/cibuildwheel@v4.3.5
         env:
           CIBW_BUILD: ${{ matrix.builds }}
-          # i686 image reference history (teptris-py#168, cells
-          # suspended above): the v4.3.1 baked digest is GC'd upstream
-          # (quay's manifest API 404s it), and BOTH the dated tag and
-          # :latest still fail at runner-side pull even though the
-          # registry API serves them - reference pins do not fix this
-          # cell from the runner; see the suspension note in the
-          # matrix and its RESUME recipe (train bump first).
+          # i686 glibc rides the manylinux2014 image (glibc 2.17,
+          # semalume-shape) - only the i686 matrix cell builds it.
           # cibuildwheel v4 REMOVED the cpython-freethreading enable
           # group: 3.14t builds by default (the cp314t selectors need
           # no opt-in anymore). cpython-prerelease stays for future
           # 3.15 betas; it selects nothing in these builds.
           CIBW_ENABLE: cpython-prerelease
           CIBW_ARCHS_LINUX: ${{ matrix.archs || 'auto' }}
-          CIBW_ARCHS_MACOS: ${{ runner.arch == 'ARM64' && 'arm64' || 'x86_64' }}
+          CIBW_MANYLINUX_I686_IMAGE: ${{ matrix.manylinux_i686 || 'manylinux_2_28' }}
+          CIBW_ARCHS_MACOS: ${{ matrix.macos_archs || (runner.arch == 'ARM64' && 'arm64' || 'x86_64') }}
           # the win32 cell targets x86 - the identifier only selects
           # when the arch matches (AMD64 filters cp312-win32 out)
           CIBW_ARCHS_WINDOWS: ${{ matrix.msvc_arch == 'x86' && 'x86' || (runner.arch == 'ARM64' && 'ARM64' || 'AMD64') }}
           CIBW_ENVIRONMENT: >-
             TEPTRIS_INCLUDE=libteptris-src/src/include
             TEPTRIS_LIBDIR=libteptris-src/build/src
+            TEPTRIS_LINUX_DIRECT=${{ matrix.linux_direct || '0' }}
           # windows version-specific builds consume the /GL bstatic
           # archive with the trained pgd (setup.py adds
           # /LTCG /USEPROFILE when TEPTRIS_MSVC_PGO=1). ARM64 MSVC
@@ -282,11 +283,24 @@ jobs:
             cp libteptris-src/LICENSE.md src/teptris/_engine/LICENSE.md
           CIBW_BEFORE_ALL_LINUX: >-
             set -eux;
-            if command -v apk >/dev/null 2>&1; then apk add --no-cache build-base bash; fi;
-            python3 -m pip install -q cmake ninja;
-            python3 libteptris-src/scripts/gen_bench_corpus.py libteptris-src/bench-corpus;
-            TEPTRIS_PGO_LTO=1 bash libteptris-src/scripts/build-pgo.sh
-            libteptris-src libteptris-src/build libteptris-src/bench-corpus
+            if [ "${TEPTRIS_LINUX_DIRECT:-0}" = "1" ]; then
+              rm -rf /tmp/teptris-obj;
+              mkdir -p libteptris-src/build/src /tmp/teptris-obj;
+              rm -f libteptris-src/build/src/libteptris.a;
+              n=0;
+              for f in $(find libteptris-src/src/teptris -name '*.c'); do
+                n=$((n+1));
+                cc -O2 -fPIC -std=c99 -I libteptris-src/src/include -I libteptris-src/src -c "$f" -o "/tmp/teptris-obj/$n.o";
+              done;
+              ar rcs libteptris-src/build/src/libteptris.a /tmp/teptris-obj/*.o;
+              rm -rf /tmp/teptris-obj;
+            else
+              if command -v apk >/dev/null 2>&1; then apk add --no-cache build-base bash; fi;
+              python3 -m pip install -q cmake ninja;
+              python3 libteptris-src/scripts/gen_bench_corpus.py libteptris-src/bench-corpus;
+              TEPTRIS_PGO_LTO=1 bash libteptris-src/scripts/build-pgo.sh
+              libteptris-src libteptris-src/build libteptris-src/bench-corpus;
+            fi
           CIBW_TEST_COMMAND: >-
             python -c "import teptris, threading;
             doc = 'x = 1979-05-27T07:32:00-07:00\ny = 1979-05-27T07:32:00+05:30';
