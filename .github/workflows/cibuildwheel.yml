@@ -325,7 +325,7 @@ jobs:
             o = teptris.loads('t = 07:32\n[m]\nk = 1.5\n');
             assert teptris.loads(teptris.dumps(o)) == o;
             print('smoke+hammer ok')"
-      - name: Offline smoke the i686 wheel (no venv: the container cannot reach PyPI)
+      - name: Offline smoke the i686 wheel (no venv - the container cannot reach PyPI)
         if: matrix.linux_direct == 1
         run: |
           set -eux
