@@ -14,8 +14,8 @@ ledger/plan, live in the engine's
   engine 0.3.4, iteration 1). The engine pin is `ref:` in **all five**
   workflows (ci, cibuildwheel, lang-tier, binding-bench, +1) — **a
   version bump moves every pin in the same PR**.
-- Releases: tag `v{version}` → the cibuildwheel train (60 wheels +
-  sdist) → manual twine upload (the delivery doctrine, runbook:
+- Releases: tag `v{version}` → the cibuildwheel train (wheels + sdist,
+  the semalume platform matrix) → manual twine upload (the delivery doctrine, runbook:
   [docs/PUBLISHING.md](docs/PUBLISHING.md)) → published PyPI smoke.
   The upload unit is the run's `publish-set` artifact — wheels + sdist
   TOGETHER (the 0.3.30/31/33 waves shipped wheels-only, #172); the
