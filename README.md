@@ -89,19 +89,23 @@ roundtrip.
 
 `pip install teptris` requires CPython >= 3.10 and resolves one of
 the version-specific wheels — cp310 through cp314 (+ free-threaded
-cp314t) across manylinux/musllinux x86_64 and aarch64, macOS arm64
-and x86_64, Windows AMD64 and ARM64, plus a cp312 wheel for the
-emulated arches (armv7l, ppc64le, s390x, riscv64) and 32-bit Windows
-(cp312-win32). The i686 wheel cells are suspended while the runner
-cannot pull their manylinux images (teptris-py#168): i686 currently
-installs the sdist, which compiles at install. Every wheel builds
-against
+cp314t) across manylinux/musllinux x86_64 and aarch64, macOS
+universal2 (arm64 + x86_64 in one wheel), Windows AMD64 and ARM64,
+plus a cp312 wheel for the emulated arches (manylinux armv7l,
+ppc64le, s390x, riscv64, i686; musllinux armv7l, i686) and 32-bit
+Windows (win32). The platform matrix matches semalume's: manylinux2014
+for x86_64, aarch64, armv7l, i686, ppc64le and s390x; musllinux_1_2
+for x86_64, aarch64, armv7l and i686; macOS universal2; win32,
+win_amd64 and win_arm64. Every wheel builds against
 the full C API — no limited-API line — so borrowed UTF-8 reads and
 the datetime.h fast paths ship everywhere. The extension statically
 links `libteptris`, so each wheel is a single self-contained module
 (no shared-library chain). Linux wheels build the engine inside each
 container via cibuildwheel so musllinux links musl; the manylinux
-wheels carry the maximal tag set (glibc >= 2.17).
+wheels carry the maximal tag set (glibc >= 2.17). The macOS universal2
+wheel is lipo'd from a PGO arm64 slice and a plain x86_64 slice; the
+manylinux2014_i686 cell compiles the engine with the container's cc
+(the 32-bit glibc container cannot reach PyPI for cmake/ninja).
 
 Every wheel also carries the engine C SOURCE at `teptris/_engine`
 (beside the compiled extension) — the recompile path for rebuilding

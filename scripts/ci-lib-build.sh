@@ -12,7 +12,37 @@ case "$(uname -s)" in
   Darwin|Linux)
     # PGO two-stage via the C core script (corpus only feeds training)
     python3 "$SRC/scripts/gen_bench_corpus.py" "$SRC/bench-corpus"
-    TEPTRIS_PGO_LTO=1 bash "$SRC/scripts/build-pgo.sh" "$SRC" "$SRC/build" "$SRC/bench-corpus"
+    if [ "${TEPTRIS_MACOS_UNIVERSAL:-0}" = "1" ]; then
+      # universal2 wheel (semalume-shape matrix): one archive carrying
+      # both slices. The native slice takes the PGO build (training
+      # runs binaries); the cross slice is a plain Release build; lipo
+      # joins them. Deployment targets match cibuildwheel's per-arch
+      # wheel floors (x86_64 10.9, arm64 11.0).
+      case "$(uname -m)" in
+        arm64)  native=arm64;  cross=x86_64 ;;
+        x86_64) native=x86_64; cross=arm64  ;;
+        *) echo "TEPTRIS_MACOS_UNIVERSAL: unsupported host $(uname -m)" >&2; exit 1 ;;
+      esac
+      native_min=$([ "$native" = "arm64" ] && echo 11.0 || echo 10.9)
+      cross_min=$([ "$cross" = "arm64" ] && echo 11.0 || echo 10.9)
+      TEPTRIS_PGO_LTO=1 bash "$SRC/scripts/build-pgo.sh" \
+        "$SRC" "$SRC/build" "$SRC/bench-corpus" \
+        -DCMAKE_OSX_ARCHITECTURES="$native" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$native_min"
+      cmake -S "$SRC" -B "$SRC/bcross" -DCMAKE_BUILD_TYPE=Release \
+        -DBUILD_TESTING=OFF -DTEPTRIS_BUILD_CLI=OFF \
+        -DTEPTRIS_BUILD_SHARED=OFF -DTEPTRIS_BUILD_STATIC=ON \
+        -DTEPTRIS_ENABLE_LTO=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+        -DCMAKE_OSX_ARCHITECTURES="$cross" \
+        -DCMAKE_OSX_DEPLOYMENT_TARGET="$cross_min" >/dev/null
+      cmake --build "$SRC/bcross" -j
+      lipo -create "$SRC/build/src/libteptris.a" "$SRC/bcross/src/libteptris.a" \
+        -output "$SRC/build/src/libteptris.universal.a"
+      mv "$SRC/build/src/libteptris.universal.a" "$SRC/build/src/libteptris.a"
+      lipo -info "$SRC/build/src/libteptris.a"
+    else
+      TEPTRIS_PGO_LTO=1 bash "$SRC/scripts/build-pgo.sh" "$SRC" "$SRC/build" "$SRC/bench-corpus"
+    fi
     ;;
   MINGW*|MSYS*)
     # MSVC PGO two-stage (the unix branch delegates to the C core
