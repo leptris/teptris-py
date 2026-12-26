@@ -11,6 +11,11 @@ name: cibuildwheel
 
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Upload the publish-set to PyPI through the trusted publisher"
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
   # a PR that touches the release machinery rehearses the full
@@ -163,6 +168,29 @@ jobs:
           name: publish-set
           path: publish-set/*
           if-no-files-found: error
+
+  # Trusted publishing (OIDC), opt-in on a dispatch: the PyPI project
+  # `teptris-py` must carry a GitHub Actions publisher — owner `leptris`,
+  # repository `teptris-py`, workflow `cibuildwheel.yml`, environment
+  # `pypi`. The manual-twine channel from the publish-set artifact stays
+  # available; this job uploads the same set without a token.
+  publish:
+    needs: [publish-set]
+    if: github.event_name == 'workflow_dispatch' && inputs.publish
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: publish-set
+          path: publish-set
+      - name: List the distributions going to PyPI
+        run: ls -l publish-set
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: publish-set
 
   wheels:
     name: ${{ matrix.builds }} (${{ matrix.os }})
