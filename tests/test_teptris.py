@@ -236,3 +236,30 @@ class DescriptorTests(unittest.TestCase):
         with self.assertRaises(teptris.TOMLDecodeError) as ctx:
             d.walk("bogus =")
         self.assertGreater(ctx.exception.line, 0)
+
+
+class StrictToml10(unittest.TestCase):
+    def test_default_accepts_the_1_1_extensions(self):
+        self.assertEqual(teptris.loads('s = "\\e"\n'), {"s": "\x1b"})
+        self.assertEqual(teptris.loads('s = "\\x41"\n'), {"s": "A"})
+        self.assertIsNotNone(teptris.loads("t = 07:32\n"))
+        self.assertEqual(teptris.loads("x = { a = 1, }\n"), {"x": {"a": 1}})
+        self.assertEqual(teptris.loads("x = { a = 1,\n  b = 2 }\n"),
+                         {"x": {"a": 1, "b": 2}})
+
+    def test_strict_rejects_the_1_1_extensions(self):
+        cases = [
+            's = "\\e"\n',
+            's = "\\x41"\n',
+            "t = 07:32\n",
+            "x = { a = 1, }\n",
+            "x = { a = 1,\n  b = 2 }\n",
+        ]
+        for src in cases:
+            with self.assertRaises(teptris.TOMLDecodeError):
+                teptris.loads(src, strict_toml_1_0=True)
+
+    def test_strict_accepts_toml_1_0(self):
+        doc = teptris.loads('a = 1\ns = "ok"\n[t]\nb = 2\n',
+                            strict_toml_1_0=True)
+        self.assertEqual(doc, {"a": 1, "s": "ok", "t": {"b": 2}})
