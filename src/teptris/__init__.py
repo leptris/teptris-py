@@ -45,10 +45,10 @@ def dumps(obj: Any) -> str:
 from ._native import edit as _edit_native
 from ._native import engine_version as _engine_version
 from ._native import loads as _loads
-from ._native import loads_mode as _loads_mode
 from ._native import loads_batch as _loads_batch
 from ._native import loads_doc as _loads_doc
 from ._native import loads_lazy as _loads_lazy
+from ._native import loads_mode as _loads_mode
 
 TomlInput = Union[str, bytes, bytearray]
 
