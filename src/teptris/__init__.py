@@ -45,6 +45,7 @@ def dumps(obj: Any) -> str:
 from ._native import edit as _edit_native
 from ._native import engine_version as _engine_version
 from ._native import loads as _loads
+from ._native import loads_mode as _loads_mode
 from ._native import loads_batch as _loads_batch
 from ._native import loads_doc as _loads_doc
 from ._native import loads_lazy as _loads_lazy
@@ -88,12 +89,22 @@ def dumps_doc(doc: Any) -> str:
     return _dumps_doc(doc)
 
 
-def loads(data: TomlInput) -> dict[str, Any]:
+def loads(data: TomlInput, *, strict_toml_1_0: bool = False) -> dict[str, Any]:
+    """Parse TOML into Python objects.
+
+    ``strict_toml_1_0=True`` takes the engine's strict TOML 1.0 grammar
+    mode: the constructs TOML 1.1 legalized (``\\e``/``\\xNN`` escapes,
+    optional seconds in times, newlines/comments/trailing commas inside
+    inline tables) are rejected with TOMLDecodeError, so an accepted
+    document is portable to a TOML 1.0-only parser. The default (False)
+    is the permissive TOML 1.1 superset."""
     if isinstance(data, str):
         data = data.encode("utf-8")
     elif not isinstance(data, (bytes, bytearray)):
         raise TypeError("loads() expects str or bytes")
     try:
+        if strict_toml_1_0:
+            return _loads_mode(bytes(data), 1)
         return _loads(bytes(data))
     except _DecodeError as e:
         raise _decode_error(e) from None

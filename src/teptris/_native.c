@@ -181,10 +181,7 @@ static PyObject *obj_from_node(const teptris_node *n) {
 }
 }
 
-static PyObject *ext_load(PyObject *self, PyObject *args) {
-    (void)self;
-    PyObject *obj;
-    if (!PyArg_ParseTuple(args, "O", &obj)) return NULL;
+static PyObject *load_common(PyObject *obj, int strict) {
     const char *data = NULL;
     Py_ssize_t len = 0;
     PyObject *keepalive = NULL;
@@ -201,7 +198,10 @@ static PyObject *ext_load(PyObject *self, PyObject *args) {
         return NULL;
     }
     teptris_document *doc = NULL;
-    teptris_status st = teptris_parse(data, (size_t)len, NULL, &doc);
+    teptris_options opts = {0};
+    if (strict) opts.flags = TEPTRIS_OPT_STRICT_TOML_1_0;
+    teptris_status st =
+        teptris_parse(data, (size_t)len, strict ? &opts : NULL, &doc);
     Py_XDECREF(keepalive);
     if (st != TEPTRIS_OK) {
         /* e points into the document's memory: read everything needed
@@ -225,6 +225,24 @@ static PyObject *ext_load(PyObject *self, PyObject *args) {
     PyObject *out = obj_from_node(teptris_document_root(doc));
     teptris_document_free(doc);
     return out;
+}
+
+static PyObject *ext_load(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *obj;
+    if (!PyArg_ParseTuple(args, "O", &obj)) return NULL;
+    return load_common(obj, 0);
+}
+
+/* loads_mode(data, strict): strict=1 takes the engine's strict TOML 1.0
+ * grammar mode (TEPTRIS_OPT_STRICT_TOML_1_0). The Python-level loads()
+ * keyword wrapper routes here. */
+static PyObject *ext_loads_mode(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *obj;
+    int strict = 0;
+    if (!PyArg_ParseTuple(args, "O|i", &obj, &strict)) return NULL;
+    return load_common(obj, strict != 0);
 }
 
 /* -------------------------------------------------------------- batch -- *
@@ -1697,6 +1715,9 @@ static PyObject *ext_schema_validate(PyObject *self, PyObject *args);
 
 static PyMethodDef methods[] = {
     {"loads", ext_load, METH_VARARGS, "Parse TOML into Python objects."},
+    {"loads_mode", ext_loads_mode, METH_VARARGS,
+     "loads_mode(data, strict): parse TOML; strict=1 rejects the "
+     "TOML 1.1-legalized constructs (the strict TOML 1.0 grammar)."},
     {"loads_batch", ext_loads_batch, METH_O,
      "Parse a list of TOML documents in one C call."},
     {"loads_lazy", ext_lazy_load, METH_VARARGS,
