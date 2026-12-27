@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.3.40.0 (2026-12-27)
+
+- **Engine v0.3.40**: strict TOML 1.0 mode — `loads(data, *,
+  strict_toml_1_0=False)` routes to the native `loads_mode` which
+  parses with `teptris_options.flags = TEPTRIS_OPT_STRICT_TOML_1_0`:
+  the TOML 1.1-legalized constructs (`\e` / `\xNN` escapes, optional
+  seconds in times, inline-table newlines/comments/trailing commas)
+  are rejected with `TOMLDecodeError` (line/column/span), so an
+  accepted document is portable to a TOML 1.0-only parser. Default
+  stays the permissive TOML 1.1 superset; the default path is
+  unchanged. The engine also carries the source-map and multi-error
+  diagnostics C APIs (binding surfaces follow). Version = {engine
+  0.3.40}.{iteration 0}; every engine ref moves in the same PR
+  (family law).
+
 ## 0.3.39.1 (2026-12-22)
 
 - **Wheel matrix parity with semalume**: macOS wheels are now
