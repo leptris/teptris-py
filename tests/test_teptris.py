@@ -150,6 +150,15 @@ class Dumps(unittest.TestCase):
         self.assertIn("\"a\\\"b\\\\c\\nd\"", out)
         self.assertEqual(teptris.loads(out), obj)
 
+    def test_long_keys_fall_back_to_the_builder_path(self):
+        # the writer op grammar caps a key at 255 bytes (its length
+        # rides in one byte); longer keys take the builder + emitter
+        # path, like the teptris-rs dump fallback
+        for n in (255, 256, 1000):
+            key = "k" * n
+            obj = {key: "v", "sub": {key: {"deep": 1}}, "arr": [{key: 2}]}
+            self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+
 
 class EngineVersion(unittest.TestCase):
     def test_returns_engine_string(self):

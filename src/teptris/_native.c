@@ -853,7 +853,9 @@ static PyObject *dumps_with(PyObject *obj,
 typedef struct {
     uint8_t *p;
     size_t len, cap;
-    int err; /* 1 = alloc failure */
+    int err; /* 1 = alloc failure; 2 = a key exceeds the writer op
+                grammar's 255-byte cap -> dumps_writer falls back to
+                the builder path */
 } obuf;
 
 static void ob_reserve(obuf *b, size_t extra) {
@@ -898,6 +900,13 @@ static inline void ob_byte(obuf *b, uint8_t c) {
 }
 
 static void ob_key(obuf *b, const char *k, size_t klen) {
+    /* the writer op grammar caps a key at 255 bytes (the length rides
+     * in one byte): a longer key cannot be expressed in the op stream
+     * -> mark the fallback to the builder path */
+    if (klen > 255) {
+        if (!b->err) b->err = 2;
+        return;
+    }
     uint8_t *q = ob_take(b, 2 + klen);
     if (!q) return;
     q[0] = 0x01;
@@ -1151,6 +1160,13 @@ static PyObject *dumps_writer(PyObject *obj) {
     obuf b = {NULL, 0, 0, 0};
     int rc = w_table_scalars(&b, obj);
     if (rc == 0) rc = w_table_members(&b, obj);
+    if (rc == 0 && b.err == 2) {
+        /* a key over the writer's 255-byte op cap: the builder +
+         * document_emit path has no such cap (the teptris-rs dump
+         * fallback) */
+        PyMem_Free(b.p);
+        return dumps_with(obj, teptris_document_emit);
+    }
     if (rc == 0 && b.err) {
         PyMem_Free(b.p);
         return PyErr_NoMemory();
