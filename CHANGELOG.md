@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.40.1 (2026-12-29)
+
+- **fix(dumps): keys over 255 bytes take the builder path** — the fused
+  writer's op grammar caps a key at 255 bytes (the length rides in one
+  byte), so `dumps()` raised `TypeError: invalid argument` for any
+  document carrying a longer key. It now falls back to the builder +
+  `teptris_document_emit` path for such documents (the teptris-rs
+  `dump` fallback); keys up to 255 bytes keep the fused writer path
+  byte-identical. Version = {engine 0.3.40}.{iteration 1}; no engine
+  change.
+
 ## 0.3.40.0 (2026-12-27)
 
 - **Engine v0.3.40**: strict TOML 1.0 mode — `loads(data, *,
