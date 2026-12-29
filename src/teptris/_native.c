@@ -1069,6 +1069,19 @@ static int w_table_full(obuf *b, PyObject *obj) {
     return rc;
 }
 
+/* an array of tables: a non-empty list whose elements are all dicts
+ * (teptris-py#197 — only these are [[aot]] sections, emitted by pass 2;
+ * every other list is an inline array value and goes in pass 1, before
+ * any section opens) */
+static int w_is_aot(PyObject *v) {
+    Py_ssize_t n = PyList_Size(v);
+    if (n == 0) return 0;
+    for (Py_ssize_t i = 0; i < n; i++) {
+        if (!PyDict_Check(PyList_GetItem(v, i))) return 0;
+    }
+    return 1;
+}
+
 static int w_container_value(obuf *b, PyObject *v) {
     if (Py_EnterRecursiveCall(" while dumping a container")) return -1;
     int rc = 0;
@@ -1078,17 +1091,10 @@ static int w_container_value(obuf *b, PyObject *v) {
         if (rc == 0) ob_byte(b, 0x0C);
     } else if (PyList_Check(v)) {
         Py_ssize_t n = PyList_Size(v);
-        bool all_dict = n > 0;
-        for (Py_ssize_t i = 0; i < n; i++) {
-            if (!PyDict_Check(PyList_GetItem(v, i))) {
-                all_dict = false;
-                break;
-            }
-        }
         if (n == 0) {
             ob_byte(b, 0x0E); /* empty array */
             rc = 0;
-        } else if (all_dict) {
+        } else if (w_is_aot(v)) {
             ob_byte(b, 0x0A); /* AOT */
             for (Py_ssize_t i = 0; rc == 0 && i < n; i++) {
                 ob_byte(b, 0x08); /* element */
@@ -1108,7 +1114,7 @@ static int w_container_value(obuf *b, PyObject *v) {
     return rc;
 }
 
-/* pass 2: dicts and lists (section containers) */
+/* pass 2: tables and arrays of tables (section containers) */
 static int w_table_members(obuf *b, PyObject *obj) {
     if (Py_EnterRecursiveCall(" while dumping a table")) return -1;
     PyObject *k, *v;
@@ -1120,7 +1126,7 @@ static int w_table_members(obuf *b, PyObject *obj) {
             rc = -1;
             break;
         }
-        if (PyDict_Check(v) || PyList_Check(v)) {
+        if (PyDict_Check(v) || (PyList_Check(v) && w_is_aot(v))) {
             Py_ssize_t klen;
             const char *ks = w_key_borrow(k, &klen);
             if (!ks) { rc = -1; break; }
@@ -1132,6 +1138,10 @@ static int w_table_members(obuf *b, PyObject *obj) {
     return rc;
 }
 
+/* pass 1: scalars and inline arrays — a table's own non-AoT lists are
+ * values and must be emitted before any nested table section opens
+ * (once a section is open a root-level array op is TEPTRIS_ERR_STATE;
+ * teptris-py#197, mirroring teptris-rs's enc_table_scalars) */
 static int w_table_scalars(obuf *b, PyObject *obj) {
     PyObject *k, *v;
     Py_ssize_t pos = 0;
@@ -1142,11 +1152,17 @@ static int w_table_scalars(obuf *b, PyObject *obj) {
             rc = -1;
             break;
         }
-        if (PyDict_Check(v) || PyList_Check(v)) continue;
+        if (PyDict_Check(v)) continue;
+        if (PyList_Check(v) && w_is_aot(v)) continue;
         Py_ssize_t klen;
         const char *ks = w_key_borrow(k, &klen);
         if (!ks) { rc = -1; break; }
-        rc = w_scalar(b, ks, (size_t)klen, v);
+        if (PyList_Check(v)) {
+            ob_key(b, ks, (size_t)klen);
+            rc = w_container_value(b, v);
+        } else {
+            rc = w_scalar(b, ks, (size_t)klen, v);
+        }
     }
     return rc;
 }
