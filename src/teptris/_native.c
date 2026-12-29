@@ -1653,10 +1653,13 @@ static PyObject *ext_plan_emit(PyObject *self, PyObject *args) {
  * capsule. */
 
 /* the doc's keys/values are views into its parse input - the capsule
- * owns BOTH the document and a private copy of the input */
+ * owns BOTH the document and a private copy of the input. `cst_ready`
+ * records that the CST mutators have attached the engine's concrete
+ * syntax tree (see doc_ensure_cst). */
 typedef struct {
     teptris_document *doc;
     char *input;
+    int cst_ready;
 } held_doc;
 
 static void doc_capsule_destructor(PyObject *cap) {
@@ -1683,13 +1686,41 @@ static PyObject *ext_loads_doc(PyObject *self, PyObject *args) {
     }
     memcpy(h->input, data, (size_t)len);
     h->doc = NULL;
+    h->cst_ready = 0;
     teptris_status st = teptris_parse(h->input, (size_t)len, NULL, &h->doc);
     if (st != TEPTRIS_OK || h->doc == NULL) {
         if (h->doc != NULL) {
+            /* e points into the document's memory: read everything
+             * needed before teptris_document_free (the load_common
+             * ordering) so the Python layer can re-raise it as
+             * TOMLDecodeError with line/column/span, like loads() */
             const teptris_error *e = teptris_document_error(h->doc);
-            PyErr_Format(TomlDecodeError, "%s (line %d, column %d)",
-                         e->message, (int)e->line, (int)e->column);
+            size_t line = e->line, column = e->column;
+            size_t span_start = e->start_offset, span_end = e->end_offset;
+            PyObject *ex = PyObject_CallFunction(TomlDecodeError, "s",
+                                                 e->message);
             teptris_document_free(h->doc);
+            if (ex != NULL) {
+                PyObject *iv = PyLong_FromSize_t(line);
+                if (iv != NULL) {
+                    PyObject_SetAttrString(ex, "line", iv);
+                    Py_DECREF(iv);
+                }
+                iv = PyLong_FromSize_t(column);
+                if (iv != NULL) {
+                    PyObject_SetAttrString(ex, "column", iv);
+                    Py_DECREF(iv);
+                }
+                PyObject *sp = Py_BuildValue("(nn)", span_start, span_end);
+                if (sp != NULL) {
+                    PyObject_SetAttrString(ex, "span", sp);
+                    Py_DECREF(sp);
+                }
+                if (!PyErr_Occurred()) {
+                    PyErr_SetObject(TomlDecodeError, ex);
+                }
+                Py_DECREF(ex);
+            }
         } else {
             PyErr_NoMemory();
         }
@@ -1726,6 +1757,418 @@ static PyObject *ext_dumps_doc(PyObject *self, PyObject *cap) {
     return out;
 }
 
+/* ---------- engine 0.3.40+ tooling: source map, diagnostics, CST ----------
+ * The retained document (loads_doc capsule) also carries the engine's
+ * statement source map (teptris#250) and the multi-error recovery pass
+ * (teptris#249) — both engine 0.3.40 — plus the CST format-preserving
+ * mutation path (teptris#252, engine 0.3.41). The Python layer
+ * (teptris.document) wraps these into Doc / Span / Diagnostic and
+ * exposes validate(). */
+
+static held_doc *doc_capsule_get(PyObject *cap, const char *what) {
+    held_doc *h = (held_doc *)PyCapsule_GetPointer(cap, "teptris.document");
+    if (h == NULL || h->doc == NULL) {
+        PyErr_Format(PyExc_TypeError, "%s expects a loads_doc() document",
+                     what);
+        return NULL;
+    }
+    return h;
+}
+
+/* Attach the engine's concrete syntax tree before the first mutation.
+ * The CST links every source statement to the DOM node it produced;
+ * the engine builds it on demand from the document's source at the
+ * first teptris_document_emit_preserving (the same build that
+ * TEPTRIS_OPT_CST performs at parse time, without tripling the parse
+ * cost of every loads_doc). A node detached by table_remove before
+ * that build can no longer be linked to its statement, so the first
+ * mutator call runs the build up front (one throwaway emit on an
+ * unmutated document), and the document then behaves exactly as if it
+ * had been parsed with TEPTRIS_OPT_CST. */
+static int doc_ensure_cst(held_doc *h, const char *what) {
+    if (h->cst_ready) return 1;
+    char *buf = NULL;
+    size_t len = 0;
+    teptris_status st = teptris_document_emit_preserving(h->doc, &buf, &len);
+    free(buf);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else {
+            PyErr_Format(PyExc_ValueError,
+                         "%s: the document has no source to build the CST "
+                         "from", what);
+        }
+        return 0;
+    }
+    h->cst_ready = 1;
+    return 1;
+}
+
+static const char *span_kind_str(teptris_span_kind kind) {
+    switch (kind) {
+    case TEPTRIS_SPAN_KEYVALUE: return "keyvalue";
+    case TEPTRIS_SPAN_TABLE: return "table";
+    case TEPTRIS_SPAN_TABLE_ARRAY: return "table_array";
+    case TEPTRIS_SPAN_COMMENT: return "comment";
+    default: return "unknown";
+    }
+}
+
+/* sourcemap(doc) -> [(kind, start, end, line, column, key | None,
+ *                     key_start, key_end, value_start, value_end), ...]
+ * one tuple per statement, in source order. */
+static PyObject *ext_doc_sourcemap(PyObject *self, PyObject *cap) {
+    (void)self;
+    held_doc *h = doc_capsule_get(cap, "sourcemap()");
+    if (h == NULL) return NULL;
+    teptris_sourcemap *m = teptris_document_sourcemap(h->doc);
+    if (m == NULL) {
+        PyErr_SetString(PyExc_ValueError,
+                        "sourcemap(): the document has no source");
+        return NULL;
+    }
+    size_t n = teptris_sourcemap_count(m);
+    PyObject *out = PyList_New((Py_ssize_t)n);
+    if (out == NULL) {
+        teptris_sourcemap_free(m);
+        return NULL;
+    }
+    for (size_t i = 0; i < n; i++) {
+        teptris_span_entry e;
+        if (teptris_sourcemap_get(m, i, &e) != TEPTRIS_OK) {
+            Py_DECREF(out);
+            teptris_sourcemap_free(m);
+            PyErr_SetString(PyExc_RuntimeError,
+                            "sourcemap(): entry read failed");
+            return NULL;
+        }
+        PyObject *key;
+        if (e.key != NULL) {
+            key = PyUnicode_DecodeUTF8(e.key, (Py_ssize_t)e.key_len,
+                                       "replace");
+            if (key == NULL) {
+                Py_DECREF(out);
+                teptris_sourcemap_free(m);
+                return NULL;
+            }
+        } else {
+            key = Py_None;
+            Py_INCREF(key);
+        }
+        PyObject *row = Py_BuildValue(
+            "(snnnnNnnnn)", span_kind_str(e.kind),
+            (Py_ssize_t)e.start_offset, (Py_ssize_t)e.end_offset,
+            (Py_ssize_t)e.line, (Py_ssize_t)e.column, key,
+            (Py_ssize_t)e.key_start, (Py_ssize_t)e.key_end,
+            (Py_ssize_t)e.value_start, (Py_ssize_t)e.value_end);
+        if (row == NULL) {
+            Py_DECREF(out);
+            teptris_sourcemap_free(m);
+            return NULL;
+        }
+        PyList_SET_ITEM(out, (Py_ssize_t)i, row);
+    }
+    teptris_sourcemap_free(m);
+    return out;
+}
+
+/* span(doc, path) -> (value_start, value_end) | None: the value bytes
+ * of the KEYVALUE statement the dotted path resolves to (the engine's
+ * edit path rules). */
+static PyObject *ext_doc_span(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *pathobj;
+    if (!PyArg_ParseTuple(args, "OO:span", &cap, &pathobj)) return NULL;
+    held_doc *h = doc_capsule_get(cap, "span()");
+    if (h == NULL) return NULL;
+    Py_ssize_t plen = 0;
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    teptris_sourcemap *m = teptris_document_sourcemap(h->doc);
+    if (m == NULL) {
+        PyErr_SetString(PyExc_ValueError,
+                        "span(): the document has no source");
+        return NULL;
+    }
+    teptris_span_entry e;
+    teptris_status st = teptris_sourcemap_find(m, path, (size_t)plen, &e);
+    teptris_sourcemap_free(m);
+    if (st != TEPTRIS_OK) Py_RETURN_NONE;
+    return Py_BuildValue("(nn)", (Py_ssize_t)e.value_start,
+                         (Py_ssize_t)e.value_end);
+}
+
+/* diagnostics(data: bytes) -> [(status, line, column, message,
+ *                               (start, end)), ...] - every error the
+ * recovery pass confirms, in source order ([] = valid document). */
+static PyObject *ext_diagnostics(PyObject *self, PyObject *args) {
+    (void)self;
+    const char *data;
+    Py_ssize_t len;
+    if (!PyArg_ParseTuple(args, "y#:diagnostics", &data, &len)) return NULL;
+    teptris_diagnostics *d = NULL;
+    teptris_parse_diagnostics(data, (size_t)len, NULL, &d);
+    if (d == NULL) return PyErr_NoMemory();
+    size_t n = teptris_diagnostics_count(d);
+    PyObject *out = PyList_New((Py_ssize_t)n);
+    if (out == NULL) {
+        teptris_diagnostics_free(d);
+        return NULL;
+    }
+    for (size_t i = 0; i < n; i++) {
+        const teptris_error *e = teptris_diagnostics_at(d, i);
+        if (e == NULL) {
+            Py_DECREF(out);
+            teptris_diagnostics_free(d);
+            PyErr_SetString(PyExc_RuntimeError,
+                            "diagnostics(): entry read failed");
+            return NULL;
+        }
+        PyObject *msg = PyUnicode_DecodeUTF8(
+            e->message, (Py_ssize_t)strlen(e->message), "replace");
+        if (msg == NULL) {
+            Py_DECREF(out);
+            teptris_diagnostics_free(d);
+            return NULL;
+        }
+        PyObject *row = Py_BuildValue(
+            "(innN(nn))", (int)e->status, (Py_ssize_t)e->line,
+            (Py_ssize_t)e->column, msg, (Py_ssize_t)e->start_offset,
+            (Py_ssize_t)e->end_offset);
+        if (row == NULL) {
+            Py_DECREF(out);
+            teptris_diagnostics_free(d);
+            return NULL;
+        }
+        PyList_SET_ITEM(out, (Py_ssize_t)i, row);
+    }
+    teptris_diagnostics_free(d);
+    return out;
+}
+
+/* Walk a decoded path (a sequence of str components - the Python side
+ * splits and unquotes the dotted path) from the document root: a table
+ * consumes a component as a key, an array as a 0-based integer index
+ * (arrays of tables included). NULL + ValueError when it does not
+ * resolve. */
+static const teptris_node *doc_walk_path(const teptris_document *doc,
+                                         PyObject *parts) {
+    PyObject *seq = PySequence_Fast(parts,
+                                    "path components must be a sequence");
+    if (seq == NULL) return NULL;
+    const teptris_node *node = teptris_document_root(doc);
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+    for (Py_ssize_t i = 0; i < n; i++) {
+        PyObject *item = PySequence_Fast_GET_ITEM(seq, i);
+        Py_ssize_t clen = 0;
+        const char *comp = PyUnicode_AsUTF8AndSize(item, &clen);
+        if (comp == NULL) {
+            Py_DECREF(seq);
+            return NULL;
+        }
+        teptris_kind kind = teptris_node_kind(node);
+        if (kind == TEPTRIS_TABLE) {
+            node = teptris_node_table_get(node, comp, (size_t)clen);
+            if (node == NULL) {
+                PyErr_Format(PyExc_ValueError, "no such key: %s", comp);
+                Py_DECREF(seq);
+                return NULL;
+            }
+        } else if (kind == TEPTRIS_ARRAY) {
+            size_t idx = 0;
+            int ok = clen > 0;
+            for (Py_ssize_t j = 0; j < clen && ok; j++) {
+                char c = comp[j];
+                if (c < '0' || c > '9' ||
+                    idx > ((size_t)-1 - (size_t)(c - '0')) / 10) {
+                    ok = 0;
+                } else {
+                    idx = idx * 10 + (size_t)(c - '0');
+                }
+            }
+            if (!ok) {
+                PyErr_Format(PyExc_ValueError,
+                             "array index expected, got: %s", comp);
+                Py_DECREF(seq);
+                return NULL;
+            }
+            size_t alen = teptris_node_array_length(node);
+            if (idx >= alen) {
+                PyErr_Format(PyExc_ValueError,
+                             "array index %s out of range (%lu elements)",
+                             comp, (unsigned long)alen);
+                Py_DECREF(seq);
+                return NULL;
+            }
+            node = teptris_node_array_at(node, idx);
+            if (node == NULL) {
+                PyErr_Format(PyExc_ValueError,
+                             "array index %s: no such element", comp);
+                Py_DECREF(seq);
+                return NULL;
+            }
+        } else {
+            PyErr_Format(PyExc_ValueError,
+                         "path traverses a scalar value at: %s", comp);
+            Py_DECREF(seq);
+            return NULL;
+        }
+    }
+    Py_DECREF(seq);
+    return node;
+}
+
+/* set_value(doc, parts, text): replace the value at the path. The text
+ * is TOML value text, validated by the engine - a rejected text leaves
+ * the document unchanged. */
+static PyObject *ext_doc_set_value(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *parts, *textobj;
+    if (!PyArg_ParseTuple(args, "OOO:set_value", &cap, &parts, &textobj))
+        return NULL;
+    held_doc *h = doc_capsule_get(cap, "set_value()");
+    if (h == NULL) return NULL;
+    Py_ssize_t tlen = 0;
+    const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
+    if (text == NULL) return NULL;
+    const teptris_node *n = doc_walk_path(h->doc, parts);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "set_value()")) return NULL;
+    teptris_status st = teptris_node_set_value(h->doc, n, text,
+                                               (size_t)tlen);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "set_value: the target must be a value (a scalar, "
+                            "inline table or array - not a section or the "
+                            "root) and the text must be exactly one TOML "
+                            "value");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* table_set(doc, parts, key, text): set or insert key in the table the
+ * path addresses (the empty path is the root table). */
+static PyObject *ext_doc_table_set(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *parts, *keyobj, *textobj;
+    if (!PyArg_ParseTuple(args, "OOOO:table_set", &cap, &parts, &keyobj,
+                          &textobj))
+        return NULL;
+    held_doc *h = doc_capsule_get(cap, "table_set()");
+    if (h == NULL) return NULL;
+    Py_ssize_t klen = 0, tlen = 0;
+    const char *key = PyUnicode_AsUTF8AndSize(keyobj, &klen);
+    if (key == NULL) return NULL;
+    const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
+    if (text == NULL) return NULL;
+    const teptris_node *n = doc_walk_path(h->doc, parts);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "table_set()")) return NULL;
+    teptris_status st = teptris_node_table_set_value(
+        h->doc, n, key, (size_t)klen, text, (size_t)tlen);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "table_set: the target must be a table and the "
+                            "text must be exactly one TOML value");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* table_remove(doc, parts, key): remove key from the table the path
+ * addresses (the empty path is the root table). */
+static PyObject *ext_doc_table_remove(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *parts, *keyobj;
+    if (!PyArg_ParseTuple(args, "OOO:table_remove", &cap, &parts, &keyobj))
+        return NULL;
+    held_doc *h = doc_capsule_get(cap, "table_remove()");
+    if (h == NULL) return NULL;
+    Py_ssize_t klen = 0;
+    const char *key = PyUnicode_AsUTF8AndSize(keyobj, &klen);
+    if (key == NULL) return NULL;
+    const teptris_node *n = doc_walk_path(h->doc, parts);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "table_remove()")) return NULL;
+    teptris_status st = teptris_node_table_remove(h->doc, n, key,
+                                                  (size_t)klen);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else if (st == TEPTRIS_ERR_STATE) {
+            PyErr_SetString(PyExc_ValueError, "table_remove: no such key");
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "table_remove: the target must be a table and "
+                            "the key must not be a section");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* array_append(doc, parts, text): append one element to the array
+ * value the path addresses. */
+static PyObject *ext_doc_array_append(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *parts, *textobj;
+    if (!PyArg_ParseTuple(args, "OOO:array_append", &cap, &parts, &textobj))
+        return NULL;
+    held_doc *h = doc_capsule_get(cap, "array_append()");
+    if (h == NULL) return NULL;
+    Py_ssize_t tlen = 0;
+    const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
+    if (text == NULL) return NULL;
+    const teptris_node *n = doc_walk_path(h->doc, parts);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "array_append()")) return NULL;
+    teptris_status st = teptris_node_array_append(h->doc, n, text,
+                                                  (size_t)tlen);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "array_append: the target must be an array value "
+                            "(not an array of tables) and the text must be "
+                            "exactly one TOML value");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* emit_preserving(doc) -> str: the original bytes with every untouched
+ * statement written back verbatim and only the mutations spliced. */
+static PyObject *ext_doc_emit_preserving(PyObject *self, PyObject *cap) {
+    (void)self;
+    held_doc *h = doc_capsule_get(cap, "emit_preserving()");
+    if (h == NULL) return NULL;
+    char *buf = NULL;
+    size_t len = 0;
+    teptris_status st = teptris_document_emit_preserving(h->doc, &buf, &len);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) return PyErr_NoMemory();
+        PyErr_SetString(PyExc_ValueError,
+                        "emit_preserving: the document has no source or an "
+                        "inserted key has no anchor to emit at");
+        return NULL;
+    }
+    PyObject *out = PyUnicode_DecodeUTF8(buf, (Py_ssize_t)len, "strict");
+    free(buf);
+    return out;
+}
+
 static PyObject *ext_schema_compile(PyObject *self, PyObject *args);
 static PyObject *ext_schema_validate(PyObject *self, PyObject *args);
 
@@ -1754,6 +2197,33 @@ static PyMethodDef methods[] = {
      "edit(source, key_path, replacement) -> str: rewrite exactly the "
      "value bytes of one key = value line; every other byte survives. "
      "ValueError on an absent key or a malformed span/replacement."},
+    {"sourcemap", ext_doc_sourcemap, METH_O,
+     "sourcemap(doc) -> [(kind, start, end, line, column, key, "
+     "key_start, key_end, value_start, value_end), ...]: every statement "
+     "span of the document's source, in source order (teptris#250)."},
+    {"span", ext_doc_span, METH_VARARGS,
+     "span(doc, path) -> (value_start, value_end) | None: the value "
+     "bytes of the key = value statement the dotted path resolves to."},
+    {"diagnostics", ext_diagnostics, METH_VARARGS,
+     "diagnostics(data: bytes) -> [(status, line, column, message, "
+     "(start, end)), ...]: every error the recovery pass confirms, in "
+     "source order ([] = valid) (teptris#249)."},
+    {"set_value", ext_doc_set_value, METH_VARARGS,
+     "set_value(doc, parts, text): replace the value at the path "
+     "(CST, teptris#252). ValueError on a rejected text or target."},
+    {"table_set", ext_doc_table_set, METH_VARARGS,
+     "table_set(doc, parts, key, text): set or insert key in the table "
+     "the path addresses (CST, teptris#252)."},
+    {"table_remove", ext_doc_table_remove, METH_VARARGS,
+     "table_remove(doc, parts, key): remove key from the table the path "
+     "addresses (CST, teptris#252)."},
+    {"array_append", ext_doc_array_append, METH_VARARGS,
+     "array_append(doc, parts, text): append one element to the array "
+     "value the path addresses (CST, teptris#252)."},
+    {"emit_preserving", ext_doc_emit_preserving, METH_O,
+     "emit_preserving(doc) -> str: the original bytes with every "
+     "untouched statement kept and only the mutations spliced (CST, "
+     "teptris#252)."},
     {"compile_schema", ext_schema_compile, METH_VARARGS,
      "compile_schema(json) -> Schema capsule: compile the JSON Schema "
      "2020-12 practical subset (compile once, validate many). "

@@ -39,6 +39,66 @@ teptris.edit('# conf\n[serve]\nport = 8080  # keep\n', 'serve.port', '9090')
 # '# conf\n[serve]\nport = 9090  # keep\n'
 ```
 
+## Retained document, source map and CST edits
+
+`teptris.loads_doc(data)` parses into a retained engine document — a
+`Doc` handle with no Python objects materialized. `teptris.dumps_doc(doc)`
+is the canonical C-speed roundtrip. Over the same handle (no re-parse):
+
+- **Source map** (engine 0.3.40): `doc.sourcemap()` returns one `Span`
+  per source statement in source order — `kind` (`"keyvalue"`, `"table"`,
+  `"table_array"` or `"comment"`), `start`, `end`, `line`, `column`,
+  `key` (the dotted path text as written; `None` for a comment),
+  `key_start`, `key_end`, `value_start`, `value_end`. Offsets are UTF-8
+  byte offsets into the input; line and column are 1-based.
+  `doc.span(path)` resolves a dotted path (the `edit()` path rules) to
+  the value's `(start, end)` byte offsets, or `None`.
+- **CST format-preserving edits** (engine 0.3.41): `doc.set_value(path,
+  text)`, `doc.table_set(path, key, text)`, `doc.table_remove(path, key)`
+  and `doc.array_append(path, text)` take TOML value text validated by
+  the engine; a rejection raises `ValueError` and leaves the document
+  unchanged. `doc.emit_preserving()` (or
+  `teptris.dumps_doc_preserving(doc)`) returns the original bytes with
+  every untouched statement kept — comments, blank lines, spacing around
+  `=`, trailing comments and CRLF endings survive; a replaced value
+  takes only its own span, a removed key drops exactly its line, an
+  inserted key lands after the owning table's last statement.
+
+CST paths are dotted from the root: a component is bare (`owner`),
+`'literal'` (verbatim) or `"basic"` (TOML escapes decoded); a `.` inside
+quotes does not split. A table component is a key, an array component a
+0-based index (arrays of tables included: `items.1.x`); `""` is the root
+table.
+
+```python
+src = '# conf\n[serve]\nport = 8080  # keep\n'
+doc = teptris.loads_doc(src)
+doc.set_value('serve.port', '9090')
+doc.table_set('serve', 'host', "'localhost'")
+doc.emit_preserving()
+# "# conf\n[serve]\nport = 9090  # keep\nhost = 'localhost'\n"
+doc.sourcemap()[1].kind   # 'table'
+doc.span('serve.port')    # (22, 26) — the bytes of 8080 in src
+```
+
+## Multi-error diagnostics (engine 0.3.40+)
+
+`teptris.validate(toml)` runs the engine's statement-level recovery pass
+and returns every confirmed error in source order as a `Diagnostic`
+(`[]` for a valid document): `status` (the engine status code), `line`,
+`column`, `message` and `span` (`(start, end)` byte offsets). Semantic
+errors (duplicate keys, redefinitions) are collected too; one broken
+statement yields one diagnostic. `loads()` / `loads_doc()` keep raising
+the first error as `TOMLDecodeError` — the first diagnostic is that
+same error.
+
+```python
+for d in teptris.validate('a = \n[t]\nx = 1\nx = 2\n'):
+    print(d.line, d.column, d.message)
+# 1 5 expected value
+# 4 6 duplicate key 'x' in table 't'
+```
+
 ## Schema validation (engine 0.3.20+)
 
 `teptris.compile_schema(json)` compiles the JSON Schema 2020-12

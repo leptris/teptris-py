@@ -28,6 +28,7 @@ from ._native import LazyNode, dumps_json_natural
 from ._native import compile_schema as _compile_schema
 from ._native import dumps as _dumps_native
 from ._native import dumps_doc as _dumps_doc
+from ._native import emit_preserving as _emit_preserving
 from ._native import schema_validate as _schema_validate
 
 
@@ -72,21 +73,42 @@ def _decode_error(e: _DecodeError) -> TOMLDecodeError:
     return err
 
 
-def loads_doc(data: TomlInput) -> Any:
+def loads_doc(data: TomlInput) -> Doc:
     """Parse into a RETAINED engine document (a opaque handle; no
     Python objects are materialized). Pair with dumps_doc() for a
     roundtrip that runs entirely at C speed - reserialization of an
-    unchanged document skips both host-object walks."""
+    unchanged document skips both host-object walks.
+
+    The Doc handle also carries the tooling face: sourcemap() /
+    span(path) (source-map spans, engine 0.3.40), the CST mutations
+    (set_value / table_set / table_remove / array_append, engine
+    0.3.41) and emit_preserving()."""
     if isinstance(data, str):
         data = data.encode()
     if not isinstance(data, (bytes, bytearray)):
         raise TypeError("loads_doc() expects str or bytes")
-    return _loads_doc(bytes(data))
+    try:
+        capsule = _loads_doc(bytes(data))
+    except _DecodeError as e:
+        raise _decode_error(e) from None
+    return Doc(capsule)
 
 
 def dumps_doc(doc: Any) -> str:
     """Emit a loads_doc() document at C speed."""
+    if isinstance(doc, Doc):
+        doc = doc._capsule
     return _dumps_doc(doc)
+
+
+def dumps_doc_preserving(doc: Any) -> str:
+    """Emit a loads_doc() document over its own source bytes: every
+    statement a CST mutator did not touch is written back
+    byte-for-byte (comments, blank lines, spacing, CRLF endings) and
+    only the edits are spliced. Same as ``doc.emit_preserving()``."""
+    if isinstance(doc, Doc):
+        return doc.emit_preserving()
+    return _emit_preserving(doc)
 
 
 def loads(data: TomlInput, *, strict_toml_1_0: bool = False) -> dict[str, Any]:
@@ -249,6 +271,7 @@ def load(fp: str | bytes | BinaryIO) -> dict[str, Any]:
 
 
 from .descriptor import Descriptor
+from .document import Diagnostic, Doc, Span, validate
 from .plan import Plan, plan_build, plan_walk
 
 
@@ -259,7 +282,8 @@ def engine_version() -> str:
     return _engine_version()
 
 
-__all__ = ["Descriptor", "LazyNode", "Plan", "TOMLDecodeError", "dumps",
+__all__ = ["Descriptor", "Diagnostic", "Doc", "LazyNode", "Plan", "Span",
+           "TOMLDecodeError", "dumps", "dumps_doc_preserving",
            "dumps_json_natural", "engine_version", "load", "loads",
            "loads_batch", "loads_lazy", "loads_lazy_batch",
-           "plan_build", "plan_walk"]
+           "plan_build", "plan_walk", "validate"]
