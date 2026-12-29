@@ -136,6 +136,37 @@ class Dumps(unittest.TestCase):
         self.assertIn("nested = [[1, 2], [3]]", out)
         self.assertEqual(teptris.loads(out), obj)
 
+    def test_table_then_inline_array_order(self):
+        # teptris-py#197: a table's own inline arrays are values and are
+        # emitted before any sub-table section opens (once a section
+        # is open the writer rejects a late root-level array op)
+        obj = {"a": {"x": 1}, "b": [1, 2]}
+        out = teptris.dumps(obj)
+        self.assertEqual(out, "b = [1, 2]\n[a]\nx = 1\n")
+        self.assertEqual(teptris.loads(out), obj)
+
+        # every non-AoT list shape takes the same pass-1 path
+        for arr in ([], [[1, 2]], [{"y": 2}, 3], ["s", 1]):
+            with self.subTest(arr=arr):
+                obj = {"a": {"x": 1}, "b": arr}
+                self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+
+        # arrays of tables stay sections (pass 2), after tables
+        obj = {"a": {"x": 1}, "b": [{"y": 2}]}
+        out = teptris.dumps(obj)
+        self.assertEqual(out, "[a]\nx = 1\n[[b]]\ny = 2\n")
+        self.assertEqual(teptris.loads(out), obj)
+
+        # a sub-table's own array lands before its sub-sub tables; arrays
+        # and AoTs at one level keep their relative order
+        obj = {"a": {"x": 1}, "b": [1, 2], "c": {"d": [3]}, "e": [{"f": 1}]}
+        out = teptris.dumps(obj)
+        self.assertEqual(out, "b = [1, 2]\n[a]\nx = 1\n[c]\nd = [3]\n"
+                              "[[e]]\nf = 1\n")
+        self.assertEqual(teptris.loads(out), obj)
+        obj = {"a": {"arr": [1], "sub": {"z": 2}}, "t": {"x": 1}}
+        self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+
     def test_rejects(self):
         with self.assertRaises(TypeError):
             teptris.dumps([1, 2])

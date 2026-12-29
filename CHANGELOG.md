@@ -26,6 +26,14 @@
   redefinitions) are collected too. The first diagnostic is the same
   error `loads()` raises, and `loads()` / `loads_doc()` keep raising
   the first error as `TOMLDecodeError` (unchanged).
+- **fix(dumps): inline arrays before table sections (teptris-py#197)**:
+  `dumps()` raised `TypeError: invalid state` on a dict holding a
+  nested table followed by a list value (`{"a": {"x": 1}, "b":
+  [1, 2]}`). The fused writer now emits a table's non-AoT lists
+  (inline arrays — empty, or not all elements dicts) in the scalar
+  pass, before any sub-table section opens, leaving tables and
+  arrays-of-tables for the section pass (mirrors teptris-rs's
+  `enc_table_scalars` ordering).
 - **CST format-preserving edits (teptris-py#196)**: on the `Doc` handle,
   `doc.set_value(path, text)`, `doc.table_set(path, key, text)`,
   `doc.table_remove(path, key)` and `doc.array_append(path, text)` take
