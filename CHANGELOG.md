@@ -1,5 +1,46 @@
 # Changelog
 
+## 0.3.41.0 (2026-12-30)
+
+- **Engine v0.3.41**: the concrete syntax tree path — `teptris_options.flags
+  = TEPTRIS_OPT_CST`, the node mutators `teptris_node_set_value`,
+  `teptris_node_table_set_value`, `teptris_node_table_remove`,
+  `teptris_node_array_append` and `teptris_document_emit_preserving`.
+  Every engine ref moves in the same PR (family law); the engine also
+  carries the source-map (teptris#250) and multi-error diagnostics
+  (teptris#249) C APIs from 0.3.40, surfaced below.
+- **Source-map spans (teptris-py#194)**: `loads_doc(data)` now returns a
+  `Doc` handle. `doc.sourcemap()` returns the engine's byte-exact
+  statement spans in source order as a list of `Span` (kind
+  `"keyvalue"` / `"table"` / `"table_array"` / `"comment"`, `start`,
+  `end`, `line`, `column`, `key`, `key_start`, `key_end`,
+  `value_start`, `value_end`; UTF-8 byte offsets into the input, 1-based
+  line/column). `doc.span(path)` resolves a dotted path (the `edit()`
+  path rules) to the value's `(start, end)` byte offsets, or `None`.
+  Both read the retained document — no re-parse.
+- **Multi-error diagnostics (teptris-py#195)**: `teptris.validate(toml)`
+  runs the engine's statement-level recovery pass and returns every
+  confirmed error in source order as a `Diagnostic` (`status`, `line`,
+  `column`, `message`, `span` — the `(start, end)` byte offsets);
+  `[]` for a valid document. Semantic errors (duplicate keys,
+  redefinitions) are collected too. The first diagnostic is the same
+  error `loads()` raises, and `loads()` / `loads_doc()` keep raising
+  the first error as `TOMLDecodeError` (unchanged).
+- **CST format-preserving edits (teptris-py#196)**: on the `Doc` handle,
+  `doc.set_value(path, text)`, `doc.table_set(path, key, text)`,
+  `doc.table_remove(path, key)` and `doc.array_append(path, text)` take
+  TOML value text validated by the engine, and `doc.emit_preserving()`
+  (or `teptris.dumps_doc_preserving(doc)`) returns the original bytes
+  with every untouched statement kept — comments, blank lines, spacing
+  around `=`, trailing comments and CRLF endings survive; a replaced
+  value takes only its own span, a removed key drops exactly its line,
+  an inserted key lands after the owning table's last statement. An
+  engine rejection raises `ValueError` and leaves the document
+  unchanged. Paths are dotted from the root: bare, `'literal'` or
+  `"basic"` (escaped) components; a table component is a key, an array
+  component a 0-based index (arrays of tables included); `""` is the
+  root table. Version = {engine 0.3.41}.{iteration 0}.
+
 ## 0.3.40.1 (2026-12-29)
 
 - **fix(dumps): keys over 255 bytes take the builder path** — the fused
