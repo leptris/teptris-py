@@ -45,15 +45,23 @@ teptris.edit('# conf\n[serve]\nport = 8080  # keep\n', 'serve.port', '9090')
 `Doc` handle with no Python objects materialized. `teptris.dumps_doc(doc)`
 is the canonical C-speed roundtrip. Over the same handle (no re-parse):
 
+- **Path lookup** (engine 0.3.42): `doc.get(path)` returns the value at
+  a TOML path, materialized exactly as `teptris.loads` does (dict/list/
+  scalars/datetimes), or `None` when the path does not resolve; a
+  malformed path raises `ValueError`.
 - **Source map** (engine 0.3.40): `doc.sourcemap()` returns one `Span`
   per source statement in source order — `kind` (`"keyvalue"`, `"table"`,
   `"table_array"` or `"comment"`), `start`, `end`, `line`, `column`,
   `key` (the dotted path text as written; `None` for a comment),
   `key_start`, `key_end`, `value_start`, `value_end`. Offsets are UTF-8
   byte offsets into the input; line and column are 1-based.
-  `doc.span(path)` resolves a dotted path (the `edit()` path rules) to
-  the value's `(start, end)` byte offsets, or `None`.
-- **CST format-preserving edits** (engine 0.3.41): `doc.set_value(path,
+  `doc.span(path)` returns the `(start, end)` byte offsets of the
+  statement that directly defines the node the path resolves to — a
+  key/value statement's value bytes or a `[table]` / `[[array-of-tables]]`
+  header — or `None` when the path does not resolve or the node has no
+  statement of its own (root, implicit tables, array elements);
+  array-indexed paths (`items.0.sku`) resolve too.
+- **CST format-preserving edits** (engine 0.3.41+): `doc.set_value(path,
   text)`, `doc.table_set(path, key, text)`, `doc.table_remove(path, key)`
   and `doc.array_append(path, text)` take TOML value text validated by
   the engine; a rejection raises `ValueError` and leaves the document
@@ -63,12 +71,22 @@ is the canonical C-speed roundtrip. Over the same handle (no re-parse):
   `=`, trailing comments and CRLF endings survive; a replaced value
   takes only its own span, a removed key drops exactly its line, an
   inserted key lands after the owning table's last statement.
+- **CST rename and section removal** (engine 0.3.42):
+  `doc.rename_key(table_path, key, new_key)` renames a key in place
+  (canonical spelling for the new name; dotted-key last component;
+  inline tables re-emit wholesale) and `doc.remove_table(path)` removes
+  a `[section]` table or `[[array-of-tables]]` element with its subtree
+  (an array node removes the whole `[[..]]` section), format-preserving.
+  A rejected mutation raises `ValueError` and leaves the document
+  unchanged.
 
-CST paths are dotted from the root: a component is bare (`owner`),
-`'literal'` (verbatim) or `"basic"` (TOML escapes decoded); a `.` inside
-quotes does not split. A table component is a key, an array component a
-0-based index (arrays of tables included: `items.1.x`); `""` is the root
-table.
+Every `Doc` path argument uses the engine's TOML path grammar (engine
+0.3.42, teptris#259), dotted from the root: a component is bare
+(`owner`), `'literal'` (verbatim) or `"basic"` (TOML escapes decoded);
+a `.` inside quotes does not split; whitespace around components and
+dots is ignored. A table component is a key, an array component a
+0-based decimal index (arrays of tables included: `items.1.x`); `""`
+is the root table.
 
 ```python
 src = '# conf\n[serve]\nport = 8080  # keep\n'
@@ -79,6 +97,11 @@ doc.emit_preserving()
 # "# conf\n[serve]\nport = 9090  # keep\nhost = 'localhost'\n"
 doc.sourcemap()[1].kind   # 'table'
 doc.span('serve.port')    # (22, 26) — the bytes of 8080 in src
+doc.get('serve.port')     # 9090
+doc.rename_key('serve', 'host', 'hostname')
+# "# conf\n[serve]\nport = 9090  # keep\nhostname = 'localhost'\n"
+doc.remove_table('serve')
+# "# conf\n"
 ```
 
 ## Multi-error diagnostics (engine 0.3.40+)
@@ -90,7 +113,11 @@ and returns every confirmed error in source order as a `Diagnostic`
 errors (duplicate keys, redefinitions) are collected too; one broken
 statement yields one diagnostic. `loads()` / `loads_doc()` keep raising
 the first error as `TOMLDecodeError` — the first diagnostic is that
-same error.
+same error. `validate(toml, *, strict_toml_1_0=True)` runs the pass
+under the strict TOML 1.0 grammar (the TOML 1.1-legalized constructs —
+`\e` / `\xNN` escapes, optional seconds in times, inline-table
+newlines/comments/trailing commas — become diagnostics), mirroring
+`loads(..., strict_toml_1_0=True)`.
 
 ```python
 for d in teptris.validate('a = \n[t]\nx = 1\nx = 2\n'):

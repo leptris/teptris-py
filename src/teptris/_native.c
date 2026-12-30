@@ -1889,9 +1889,14 @@ static PyObject *ext_doc_sourcemap(PyObject *self, PyObject *cap) {
     return out;
 }
 
-/* span(doc, path) -> (value_start, value_end) | None: the value bytes
- * of the KEYVALUE statement the dotted path resolves to (the engine's
- * edit path rules). */
+/* span(doc, path) -> (start, end) | None: the source span of the
+ * statement that directly defines the node the engine's path lookup
+ * resolves (teptris#259 lookup + teptris_document_node_span): a
+ * key/value statement's value bytes, or a [table] / [[array-of-tables]]
+ * header's bytes. Array-indexed paths resolve too (items.0.sku). None
+ * when the path does not resolve or the node has no statement of its
+ * own (the root, implicit or dotted tables, array elements); ValueError
+ * on a malformed path. */
 static PyObject *ext_doc_span(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap, *pathobj;
@@ -1901,31 +1906,74 @@ static PyObject *ext_doc_span(PyObject *self, PyObject *args) {
     Py_ssize_t plen = 0;
     const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
     if (path == NULL) return NULL;
-    teptris_sourcemap *m = teptris_document_sourcemap(h->doc);
-    if (m == NULL) {
-        PyErr_SetString(PyExc_ValueError,
-                        "span(): the document has no source");
+    const teptris_node *n = NULL;
+    teptris_status st =
+        teptris_document_lookup(h->doc, path, (size_t)plen, &n);
+    if (st == TEPTRIS_ERR_STATE) Py_RETURN_NONE;
+    if (st == TEPTRIS_ERR_ALLOC) return PyErr_NoMemory();
+    if (st != TEPTRIS_OK) {
+        PyErr_Format(PyExc_ValueError, "span: malformed path: %R", pathobj);
         return NULL;
     }
-    teptris_span_entry e;
-    teptris_status st = teptris_sourcemap_find(m, path, (size_t)plen, &e);
-    teptris_sourcemap_free(m);
-    if (st != TEPTRIS_OK) Py_RETURN_NONE;
-    return Py_BuildValue("(nn)", (Py_ssize_t)e.value_start,
-                         (Py_ssize_t)e.value_end);
+    size_t start = 0, end = 0;
+    st = teptris_document_node_span(h->doc, n, &start, &end);
+    if (st == TEPTRIS_ERR_STATE) Py_RETURN_NONE;
+    if (st == TEPTRIS_ERR_ALLOC) return PyErr_NoMemory();
+    if (st != TEPTRIS_OK) {
+        PyErr_SetString(PyExc_ValueError, "span: node span failed");
+        return NULL;
+    }
+    /* the engine built the CST on demand for the span */
+    h->cst_ready = 1;
+    return Py_BuildValue("(nn)", (Py_ssize_t)start, (Py_ssize_t)end);
 }
 
-/* diagnostics(data: bytes) -> [(status, line, column, message,
- *                               (start, end)), ...] - every error the
- * recovery pass confirms, in source order ([] = valid document). */
+/* get(doc, path) -> object: the value at the TOML path, materialized
+ * exactly like loads() (dict/list/scalars/datetimes) through the
+ * engine's path lookup (teptris_document_lookup, teptris#259). None
+ * when the path does not resolve; ValueError on a malformed path. */
+static PyObject *ext_doc_get(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *pathobj;
+    if (!PyArg_ParseTuple(args, "OO:get", &cap, &pathobj)) return NULL;
+    held_doc *h = doc_capsule_get(cap, "get()");
+    if (h == NULL) return NULL;
+    Py_ssize_t plen = 0;
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n = NULL;
+    teptris_status st =
+        teptris_document_lookup(h->doc, path, (size_t)plen, &n);
+    if (st == TEPTRIS_ERR_STATE) Py_RETURN_NONE;
+    if (st == TEPTRIS_ERR_ALLOC) return PyErr_NoMemory();
+    if (st != TEPTRIS_OK) {
+        PyErr_Format(PyExc_ValueError, "get: malformed path: %R", pathobj);
+        return NULL;
+    }
+    return obj_from_node(n);
+}
+
+/* diagnostics(data: bytes, strict: int = 0) -> [(status, line, column,
+ * message, (start, end)), ...] - every error the recovery pass
+ * confirms, in source order ([] = valid document). strict=1 runs the
+ * pass with TEPTRIS_OPT_STRICT_TOML_1_0 (the TOML 1.0 grammar). */
 static PyObject *ext_diagnostics(PyObject *self, PyObject *args) {
     (void)self;
     const char *data;
     Py_ssize_t len;
-    if (!PyArg_ParseTuple(args, "y#:diagnostics", &data, &len)) return NULL;
+    int strict = 0;
+    if (!PyArg_ParseTuple(args, "y#|i:diagnostics", &data, &len, &strict))
+        return NULL;
+    teptris_options opts = {0};
+    if (strict) opts.flags = TEPTRIS_OPT_STRICT_TOML_1_0;
     teptris_diagnostics *d = NULL;
-    teptris_parse_diagnostics(data, (size_t)len, NULL, &d);
-    if (d == NULL) return PyErr_NoMemory();
+    teptris_status pst = teptris_parse_diagnostics(
+        data, (size_t)len, strict ? &opts : NULL, &d);
+    if (d == NULL) {
+        if (pst == TEPTRIS_ERR_ALLOC) return PyErr_NoMemory();
+        PyErr_SetString(PyExc_RuntimeError, "diagnostics(): parse failed");
+        return NULL;
+    }
     size_t n = teptris_diagnostics_count(d);
     PyObject *out = PyList_New((Py_ssize_t)n);
     if (out == NULL) {
@@ -1963,92 +2011,48 @@ static PyObject *ext_diagnostics(PyObject *self, PyObject *args) {
     return out;
 }
 
-/* Walk a decoded path (a sequence of str components - the Python side
- * splits and unquotes the dotted path) from the document root: a table
- * consumes a component as a key, an array as a 0-based integer index
- * (arrays of tables included). NULL + ValueError when it does not
- * resolve. */
-static const teptris_node *doc_walk_path(const teptris_document *doc,
-                                         PyObject *parts) {
-    PyObject *seq = PySequence_Fast(parts,
-                                    "path components must be a sequence");
-    if (seq == NULL) return NULL;
-    const teptris_node *node = teptris_document_root(doc);
-    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
-    for (Py_ssize_t i = 0; i < n; i++) {
-        PyObject *item = PySequence_Fast_GET_ITEM(seq, i);
-        Py_ssize_t clen = 0;
-        const char *comp = PyUnicode_AsUTF8AndSize(item, &clen);
-        if (comp == NULL) {
-            Py_DECREF(seq);
-            return NULL;
-        }
-        teptris_kind kind = teptris_node_kind(node);
-        if (kind == TEPTRIS_TABLE) {
-            node = teptris_node_table_get(node, comp, (size_t)clen);
-            if (node == NULL) {
-                PyErr_Format(PyExc_ValueError, "no such key: %s", comp);
-                Py_DECREF(seq);
-                return NULL;
-            }
-        } else if (kind == TEPTRIS_ARRAY) {
-            size_t idx = 0;
-            int ok = clen > 0;
-            for (Py_ssize_t j = 0; j < clen && ok; j++) {
-                char c = comp[j];
-                if (c < '0' || c > '9' ||
-                    idx > ((size_t)-1 - (size_t)(c - '0')) / 10) {
-                    ok = 0;
-                } else {
-                    idx = idx * 10 + (size_t)(c - '0');
-                }
-            }
-            if (!ok) {
-                PyErr_Format(PyExc_ValueError,
-                             "array index expected, got: %s", comp);
-                Py_DECREF(seq);
-                return NULL;
-            }
-            size_t alen = teptris_node_array_length(node);
-            if (idx >= alen) {
-                PyErr_Format(PyExc_ValueError,
-                             "array index %s out of range (%lu elements)",
-                             comp, (unsigned long)alen);
-                Py_DECREF(seq);
-                return NULL;
-            }
-            node = teptris_node_array_at(node, idx);
-            if (node == NULL) {
-                PyErr_Format(PyExc_ValueError,
-                             "array index %s: no such element", comp);
-                Py_DECREF(seq);
-                return NULL;
-            }
-        } else {
-            PyErr_Format(PyExc_ValueError,
-                         "path traverses a scalar value at: %s", comp);
-            Py_DECREF(seq);
-            return NULL;
-        }
+/* Resolve a TOML path for a CST mutator through the engine's path
+ * lookup (teptris_document_lookup, teptris#259): returns the addressed
+ * node or NULL with ValueError/MemoryError set. Malformed
+ * (TEPTRIS_ERR_ARG) and unresolvable (TEPTRIS_ERR_STATE) paths both
+ * raise ValueError (the pre-0.3.42 path-walk error contract). */
+static const teptris_node *doc_lookup_mutation(held_doc *h,
+                                               const char *what,
+                                               const char *path,
+                                               Py_ssize_t plen) {
+    const teptris_node *n = NULL;
+    teptris_status st =
+        teptris_document_lookup(h->doc, path, (size_t)plen, &n);
+    if (st == TEPTRIS_OK) return n;
+    if (st == TEPTRIS_ERR_ALLOC) {
+        PyErr_NoMemory();
+    } else if (st == TEPTRIS_ERR_ARG) {
+        PyErr_Format(PyExc_ValueError, "%s: malformed path", what);
+    } else {
+        PyErr_Format(PyExc_ValueError, "%s: the path does not resolve",
+                     what);
     }
-    Py_DECREF(seq);
-    return node;
+    return NULL;
 }
 
-/* set_value(doc, parts, text): replace the value at the path. The text
+/* set_value(doc, path, text): replace the value at the path. The text
  * is TOML value text, validated by the engine - a rejected text leaves
  * the document unchanged. */
 static PyObject *ext_doc_set_value(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *cap, *parts, *textobj;
-    if (!PyArg_ParseTuple(args, "OOO:set_value", &cap, &parts, &textobj))
+    PyObject *cap, *pathobj, *textobj;
+    if (!PyArg_ParseTuple(args, "OOO:set_value", &cap, &pathobj, &textobj))
         return NULL;
     held_doc *h = doc_capsule_get(cap, "set_value()");
     if (h == NULL) return NULL;
     Py_ssize_t tlen = 0;
     const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
     if (text == NULL) return NULL;
-    const teptris_node *n = doc_walk_path(h->doc, parts);
+    Py_ssize_t plen = 0;
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "set_value()", path, plen);
     if (n == NULL) return NULL;
     if (!doc_ensure_cst(h, "set_value()")) return NULL;
     teptris_status st = teptris_node_set_value(h->doc, n, text,
@@ -2068,22 +2072,25 @@ static PyObject *ext_doc_set_value(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-/* table_set(doc, parts, key, text): set or insert key in the table the
+/* table_set(doc, path, key, text): set or insert key in the table the
  * path addresses (the empty path is the root table). */
 static PyObject *ext_doc_table_set(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *cap, *parts, *keyobj, *textobj;
-    if (!PyArg_ParseTuple(args, "OOOO:table_set", &cap, &parts, &keyobj,
+    PyObject *cap, *pathobj, *keyobj, *textobj;
+    if (!PyArg_ParseTuple(args, "OOOO:table_set", &cap, &pathobj, &keyobj,
                           &textobj))
         return NULL;
     held_doc *h = doc_capsule_get(cap, "table_set()");
     if (h == NULL) return NULL;
-    Py_ssize_t klen = 0, tlen = 0;
+    Py_ssize_t klen = 0, tlen = 0, plen = 0;
     const char *key = PyUnicode_AsUTF8AndSize(keyobj, &klen);
     if (key == NULL) return NULL;
     const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
     if (text == NULL) return NULL;
-    const teptris_node *n = doc_walk_path(h->doc, parts);
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "table_set()", path, plen);
     if (n == NULL) return NULL;
     if (!doc_ensure_cst(h, "table_set()")) return NULL;
     teptris_status st = teptris_node_table_set_value(
@@ -2101,19 +2108,22 @@ static PyObject *ext_doc_table_set(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-/* table_remove(doc, parts, key): remove key from the table the path
+/* table_remove(doc, path, key): remove key from the table the path
  * addresses (the empty path is the root table). */
 static PyObject *ext_doc_table_remove(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *cap, *parts, *keyobj;
-    if (!PyArg_ParseTuple(args, "OOO:table_remove", &cap, &parts, &keyobj))
+    PyObject *cap, *pathobj, *keyobj;
+    if (!PyArg_ParseTuple(args, "OOO:table_remove", &cap, &pathobj, &keyobj))
         return NULL;
     held_doc *h = doc_capsule_get(cap, "table_remove()");
     if (h == NULL) return NULL;
-    Py_ssize_t klen = 0;
+    Py_ssize_t klen = 0, plen = 0;
     const char *key = PyUnicode_AsUTF8AndSize(keyobj, &klen);
     if (key == NULL) return NULL;
-    const teptris_node *n = doc_walk_path(h->doc, parts);
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "table_remove()", path, plen);
     if (n == NULL) return NULL;
     if (!doc_ensure_cst(h, "table_remove()")) return NULL;
     teptris_status st = teptris_node_table_remove(h->doc, n, key,
@@ -2133,19 +2143,22 @@ static PyObject *ext_doc_table_remove(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-/* array_append(doc, parts, text): append one element to the array
- * value the path addresses. */
+/* array_append(doc, path, text): append one element to the array value
+ * the path addresses. */
 static PyObject *ext_doc_array_append(PyObject *self, PyObject *args) {
     (void)self;
-    PyObject *cap, *parts, *textobj;
-    if (!PyArg_ParseTuple(args, "OOO:array_append", &cap, &parts, &textobj))
+    PyObject *cap, *pathobj, *textobj;
+    if (!PyArg_ParseTuple(args, "OOO:array_append", &cap, &pathobj, &textobj))
         return NULL;
     held_doc *h = doc_capsule_get(cap, "array_append()");
     if (h == NULL) return NULL;
-    Py_ssize_t tlen = 0;
+    Py_ssize_t tlen = 0, plen = 0;
     const char *text = PyUnicode_AsUTF8AndSize(textobj, &tlen);
     if (text == NULL) return NULL;
-    const teptris_node *n = doc_walk_path(h->doc, parts);
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "array_append()", path, plen);
     if (n == NULL) return NULL;
     if (!doc_ensure_cst(h, "array_append()")) return NULL;
     teptris_status st = teptris_node_array_append(h->doc, n, text,
@@ -2158,6 +2171,83 @@ static PyObject *ext_doc_array_append(PyObject *self, PyObject *args) {
                             "array_append: the target must be an array value "
                             "(not an array of tables) and the text must be "
                             "exactly one TOML value");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* rename_key(doc, path, key, new_key): rename key in the table the path
+ * addresses, keeping its value and the line's other bytes (CST,
+ * teptris#260). key/new_key are decoded key names (not TOML
+ * spellings). */
+static PyObject *ext_doc_rename_key(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *pathobj, *keyobj, *newobj;
+    if (!PyArg_ParseTuple(args, "OOOO:rename_key", &cap, &pathobj, &keyobj,
+                          &newobj))
+        return NULL;
+    held_doc *h = doc_capsule_get(cap, "rename_key()");
+    if (h == NULL) return NULL;
+    Py_ssize_t klen = 0, nlen = 0, plen = 0;
+    const char *key = PyUnicode_AsUTF8AndSize(keyobj, &klen);
+    if (key == NULL) return NULL;
+    const char *new_key = PyUnicode_AsUTF8AndSize(newobj, &nlen);
+    if (new_key == NULL) return NULL;
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "rename_key()", path, plen);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "rename_key()")) return NULL;
+    teptris_status st = teptris_node_table_rename_key(
+        h->doc, n, key, (size_t)klen, new_key, (size_t)nlen);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else if (st == TEPTRIS_ERR_STATE) {
+            PyErr_SetString(PyExc_ValueError,
+                            "rename_key: no such key in the table");
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "rename_key: the target must be a table; key "
+                            "must not be a section and new_key must be a "
+                            "non-empty, valid UTF-8 key name that does not "
+                            "collide");
+        }
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* remove_table(doc, path): remove the section table ([t]) or
+ * array-of-tables element ([[t]]) the path addresses, with its whole
+ * subtree (CST, teptris#260). */
+static PyObject *ext_doc_remove_table(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap, *pathobj;
+    if (!PyArg_ParseTuple(args, "OO:remove_table", &cap, &pathobj)) return NULL;
+    held_doc *h = doc_capsule_get(cap, "remove_table()");
+    if (h == NULL) return NULL;
+    Py_ssize_t plen = 0;
+    const char *path = PyUnicode_AsUTF8AndSize(pathobj, &plen);
+    if (path == NULL) return NULL;
+    const teptris_node *n =
+        doc_lookup_mutation(h, "remove_table()", path, plen);
+    if (n == NULL) return NULL;
+    if (!doc_ensure_cst(h, "remove_table()")) return NULL;
+    teptris_status st = teptris_document_table_remove(h->doc, n);
+    if (st != TEPTRIS_OK) {
+        if (st == TEPTRIS_ERR_ALLOC) {
+            PyErr_NoMemory();
+        } else if (st == TEPTRIS_ERR_STATE) {
+            PyErr_SetString(PyExc_ValueError,
+                            "remove_table: the table is not in the document");
+        } else {
+            PyErr_SetString(PyExc_ValueError,
+                            "remove_table: the target must be an explicit "
+                            "[section] table or [[array-of-tables]] (not the "
+                            "root, an inline or implicit table)");
         }
         return NULL;
     }
@@ -2218,24 +2308,38 @@ static PyMethodDef methods[] = {
      "key_start, key_end, value_start, value_end), ...]: every statement "
      "span of the document's source, in source order (teptris#250)."},
     {"span", ext_doc_span, METH_VARARGS,
-     "span(doc, path) -> (value_start, value_end) | None: the value "
-     "bytes of the key = value statement the dotted path resolves to."},
+     "span(doc, path) -> (start, end) | None: the source span of the "
+     "statement that directly defines the node the path resolves to "
+     "(a key/value's value bytes or a [t]/[[t]] header); None when it "
+     "does not resolve or has no statement of its own."},
+    {"get", ext_doc_get, METH_VARARGS,
+     "get(doc, path) -> object | None: the value at a TOML path, "
+     "materialized exactly like loads(); None when the path does not "
+     "resolve; ValueError on a malformed path."},
     {"diagnostics", ext_diagnostics, METH_VARARGS,
-     "diagnostics(data: bytes) -> [(status, line, column, message, "
-     "(start, end)), ...]: every error the recovery pass confirms, in "
-     "source order ([] = valid) (teptris#249)."},
+     "diagnostics(data: bytes, strict: int = 0) -> [(status, line, "
+     "column, message, (start, end)), ...]: every error the recovery "
+     "pass confirms, in source order ([] = valid) (teptris#249). "
+     "strict=1 uses the strict TOML 1.0 grammar."},
     {"set_value", ext_doc_set_value, METH_VARARGS,
-     "set_value(doc, parts, text): replace the value at the path "
+     "set_value(doc, path, text): replace the value at the TOML path "
      "(CST, teptris#252). ValueError on a rejected text or target."},
     {"table_set", ext_doc_table_set, METH_VARARGS,
-     "table_set(doc, parts, key, text): set or insert key in the table "
+     "table_set(doc, path, key, text): set or insert key in the table "
      "the path addresses (CST, teptris#252)."},
     {"table_remove", ext_doc_table_remove, METH_VARARGS,
-     "table_remove(doc, parts, key): remove key from the table the path "
+     "table_remove(doc, path, key): remove key from the table the path "
      "addresses (CST, teptris#252)."},
     {"array_append", ext_doc_array_append, METH_VARARGS,
-     "array_append(doc, parts, text): append one element to the array "
+     "array_append(doc, path, text): append one element to the array "
      "value the path addresses (CST, teptris#252)."},
+    {"rename_key", ext_doc_rename_key, METH_VARARGS,
+     "rename_key(doc, path, key, new_key): rename key in the table the "
+     "path addresses, format-preserving (CST, teptris#260)."},
+    {"remove_table", ext_doc_remove_table, METH_VARARGS,
+     "remove_table(doc, path): remove the section table ([t]) or "
+     "array-of-tables element ([[t]]) at the path with its subtree "
+     "(CST, teptris#260)."},
     {"emit_preserving", ext_doc_emit_preserving, METH_O,
      "emit_preserving(doc) -> str: the original bytes with every "
      "untouched statement kept and only the mutations spliced (CST, "

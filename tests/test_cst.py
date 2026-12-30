@@ -379,5 +379,271 @@ class CstRejectionsTest(unittest.TestCase):
             doc.emit_preserving()
 
 
+class CstRenameKeyTest(unittest.TestCase):
+    """teptris-py#200; engine teptris#260 — format-preserving key rename."""
+
+    SRC = (
+        "# header\n"
+        'title = "demo"  # keep\n'
+        "'q key' = 1\n"
+        "[t]\n"
+        "x = 2  # trailing\n"
+        "[d]\n"
+        "a.b = 3\n"
+        '"q.k" = 4\n'
+    )
+
+    def test_rename_keeps_the_lines_other_bytes(self):
+        doc = teptris.loads_doc(self.SRC)
+        doc.rename_key("", "title", "name")
+        self.assertEqual(
+            doc.emit_preserving(),
+            "# header\n"
+            'name = "demo"  # keep\n'
+            "'q key' = 1\n"
+            "[t]\n"
+            "x = 2  # trailing\n"
+            "[d]\n"
+            "a.b = 3\n"
+            '"q.k" = 4\n')
+        # the DOM moved with the bytes
+        self.assertEqual(teptris.loads(teptris.dumps_doc(doc)),
+                         teptris.loads(doc.emit_preserving()))
+
+    def test_rename_quoted_dotted_and_inline_keys(self):
+        # a decoded key name that needs quoting is spelled quoted
+        doc = teptris.loads_doc(self.SRC)
+        doc.rename_key("", "q key", "q2")
+        self.assertEqual(doc.emit_preserving(),
+                         "# header\n"
+                         'title = "demo"  # keep\n'
+                         "q2 = 1\n"
+                         "[t]\n"
+                         "x = 2  # trailing\n"
+                         "[d]\n"
+                         "a.b = 3\n"
+                         '"q.k" = 4\n')
+
+        # a dotted key line replaces only its last component
+        doc2 = teptris.loads_doc(self.SRC)
+        doc2.rename_key("d.a", "b", "bb")
+        self.assertEqual(doc2.emit_preserving(),
+                         "# header\n"
+                         'title = "demo"  # keep\n'
+                         "'q key' = 1\n"
+                         "[t]\n"
+                         "x = 2  # trailing\n"
+                         "[d]\n"
+                         "a.bb = 3\n"
+                         '"q.k" = 4\n')
+
+        # a quoted key with a dot in its name: the new name quotes too
+        doc3 = teptris.loads_doc(self.SRC)
+        doc3.rename_key("d", "q.k", "new.dot")
+        self.assertEqual(doc3.emit_preserving(),
+                         "# header\n"
+                         'title = "demo"  # keep\n'
+                         "'q key' = 1\n"
+                         "[t]\n"
+                         "x = 2  # trailing\n"
+                         "[d]\n"
+                         "a.b = 3\n"
+                         "'new.dot' = 4\n")
+
+        # an inline-table member re-emits the whole inline table
+        doc4 = teptris.loads_doc("t = { a = 1, b = 2 }  # c\nz = 0\n")
+        doc4.rename_key("t", "a", "aa")
+        self.assertEqual(doc4.emit_preserving(),
+                         "t = {aa = 1, b = 2}  # c\nz = 0\n")
+
+    def test_rename_section_key_and_fresh_key(self):
+        doc = teptris.loads_doc("[t]\nx = 1  # keep\n")
+        doc.rename_key("t", "x", "y")
+        self.assertEqual(doc.emit_preserving(), "[t]\ny = 1  # keep\n")
+
+        # a fresh key inserted by table_set is emitted under the new name
+        doc2 = teptris.loads_doc("[t]\nx = 1\n")
+        doc2.table_set("t", "fresh", "2")
+        doc2.rename_key("t", "fresh", "renamed")
+        self.assertEqual(doc2.emit_preserving(),
+                         "[t]\nx = 1\nrenamed = 2\n")
+
+        # renaming to the same decoded name is a no-op (spelling kept)
+        doc3 = teptris.loads_doc('"a" = 1\n')
+        doc3.rename_key("", "a", "a")
+        self.assertEqual(doc3.emit_preserving(), '"a" = 1\n')
+
+    def test_rename_array_of_tables_element_key(self):
+        doc = teptris.loads_doc(
+            "[[items]]\nsku = 'A'\n[[items]]\nsku = 'B'\n"
+        )
+        doc.rename_key("items.1", "sku", "code")
+        self.assertEqual(doc.emit_preserving(),
+                         "[[items]]\nsku = 'A'\n"
+                         "[[items]]\ncode = 'B'\n")
+        self.assertEqual(teptris.loads(doc.emit_preserving()),
+                         {"items": [{"sku": "A"}, {"code": "B"}]})
+
+    def test_rename_rejections_leave_the_document_untouched(self):
+        src = "[t]\nx = 1\ny = 2\n[t.sub]\nz = 3\n"
+        bad_calls = [
+            ("absent key", lambda d: d.rename_key("t", "nope", "x")),
+            ("collision", lambda d: d.rename_key("t", "x", "y")),
+            ("empty new_key", lambda d: d.rename_key("t", "x", "")),
+            ("control byte in new_key",
+             lambda d: d.rename_key("t", "x", "a\nb")),
+            ("section is not a key",
+             lambda d: d.rename_key("", "t", "u")),
+            ("non-table target",
+             lambda d: d.rename_key("t.x", "x", "q")),
+            ("malformed path", lambda d: d.rename_key("t..x", "x", "q")),
+            ("absent table", lambda d: d.rename_key("missing", "x", "q")),
+        ]
+        for label, call in bad_calls:
+            doc = teptris.loads_doc(src)
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                call(doc)
+            self.assertEqual(doc.emit_preserving(), src, label)
+        doc = teptris.loads_doc(src)
+        for call in (
+            lambda: doc.rename_key(1, "x", "y"),
+            lambda: doc.rename_key("t", 1, "y"),
+            lambda: doc.rename_key("t", "x", b"y"),
+        ):
+            with self.subTest(call=call), self.assertRaises(TypeError):
+                call()
+        self.assertEqual(doc.emit_preserving(), src)
+
+
+class CstRemoveTableTest(unittest.TestCase):
+    """teptris-py#200; engine teptris#260 — section removal."""
+
+    SRC = (
+        "# top\n"
+        "a = 1\n"
+        "\n"
+        "# about t\n"
+        "[t]  # header\n"
+        "x = 1  # trailing\n"
+        "\n"
+        "[t.sub]\n"
+        "y = 2\n"
+        "\n"
+        "[[items]]\n"
+        "sku = 'A'\n"
+        "\n"
+        "[[items]]\n"
+        "sku = 'B'\n"
+        "\n"
+        "# tail\n"
+    )
+
+    def test_remove_table_drops_its_whole_subtree(self):
+        doc = teptris.loads_doc(self.SRC)
+        doc.remove_table("t")
+        self.assertEqual(doc.emit_preserving(),
+                         "# top\n"
+                         "a = 1\n"
+                         "\n"
+                         "# about t\n"
+                         "\n"
+                         "\n"
+                         "[[items]]\n"
+                         "sku = 'A'\n"
+                         "\n"
+                         "[[items]]\n"
+                         "sku = 'B'\n"
+                         "\n"
+                         "# tail\n")
+        # the DOM matches the preserved output
+        self.assertEqual(teptris.loads(teptris.dumps_doc(doc)),
+                         teptris.loads(doc.emit_preserving()))
+        self.assertEqual(teptris.loads(doc.emit_preserving()),
+                         {"a": 1,
+                          "items": [{"sku": "A"}, {"sku": "B"}]})
+
+    def test_remove_single_array_of_tables_element(self):
+        doc = teptris.loads_doc(self.SRC)
+        doc.remove_table("items.0")
+        self.assertEqual(doc.emit_preserving(),
+                         "# top\n"
+                         "a = 1\n"
+                         "\n"
+                         "# about t\n"
+                         "[t]  # header\n"
+                         "x = 1  # trailing\n"
+                         "\n"
+                         "[t.sub]\n"
+                         "y = 2\n"
+                         "\n"
+                         "\n"
+                         "[[items]]\n"
+                         "sku = 'B'\n"
+                         "\n"
+                         "# tail\n")
+
+    def test_remove_whole_array_of_tables_section(self):
+        doc = teptris.loads_doc(self.SRC)
+        doc.remove_table("items")
+        self.assertEqual(doc.emit_preserving(),
+                         "# top\n"
+                         "a = 1\n"
+                         "\n"
+                         "# about t\n"
+                         "[t]  # header\n"
+                         "x = 1  # trailing\n"
+                         "\n"
+                         "[t.sub]\n"
+                         "y = 2\n"
+                         "\n"
+                         "\n"
+                         "\n"
+                         "# tail\n")
+        self.assertEqual(teptris.loads(teptris.dumps_doc(doc)),
+                         teptris.loads(doc.emit_preserving()))
+        self.assertNotIn("items", teptris.loads(doc.emit_preserving()))
+
+    def test_remove_quoted_table_and_crlf(self):
+        doc = teptris.loads_doc('["t.1"]\r\nx = 1\r\n[z]\r\ny = 2\r\n')
+        doc.remove_table('"t.1"')
+        self.assertEqual(doc.emit_preserving(), "[z]\r\ny = 2\r\n")
+
+    def test_remove_rejections_leave_the_document_untouched(self):
+        src = "[t]\nx = 1\n[t.sub]\ny = 2\n"
+        bad_calls = [
+            ("root", lambda d: d.remove_table("")),
+            ("absent", lambda d: d.remove_table("nope")),
+            ("scalar", lambda d: d.remove_table("t.x")),
+            ("malformed path", lambda d: d.remove_table("t..x")),
+        ]
+        for label, call in bad_calls:
+            doc = teptris.loads_doc(src)
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                call(doc)
+            self.assertEqual(doc.emit_preserving(), src, label)
+        # an implicit parent has no header of its own
+        doc = teptris.loads_doc("[a.b]\nc = 1\n")
+        with self.assertRaises(ValueError):
+            doc.remove_table("a")
+        # an inline table is a value, not a section
+        doc2 = teptris.loads_doc("t = {x = 1}\n")
+        with self.assertRaises(ValueError):
+            doc2.remove_table("t")
+        # a dotted-key intermediate is not an explicit section
+        doc3 = teptris.loads_doc("[d]\na.b = 1\n")
+        with self.assertRaises(ValueError):
+            doc3.remove_table("d.a")
+        # removal is not idempotent
+        doc4 = teptris.loads_doc(src)
+        doc4.remove_table("t")
+        with self.assertRaises(ValueError):
+            doc4.remove_table("t")
+        # non-string path
+        doc5 = teptris.loads_doc(src)
+        with self.assertRaises(TypeError):
+            doc5.remove_table(1)
+        self.assertEqual(doc5.emit_preserving(), src)
+
+
 if __name__ == "__main__":
     unittest.main()
