@@ -144,5 +144,78 @@ class DiagnosticsTest(unittest.TestCase):
                 self.assertEqual(str(err), first.message)
 
 
+class StrictValidateTest(unittest.TestCase):
+    """teptris-py#200 — validate(strict_toml_1_0=True) routes the
+    TOML 1.1-legalized constructs to the strict TOML 1.0 grammar."""
+
+    def test_default_accepts_the_1_1_extensions(self):
+        for src in (
+            's = "\\e"\n',
+            's = "\\x41"\n',
+            "t = 07:32\n",
+            "x = { a = 1, }\n",
+            "x = { a = 1,\n  b = 2 }\n",
+            "x = { a = 1 # c\n}\n",
+        ):
+            with self.subTest(src=src):
+                self.assertEqual(teptris.validate(src), [])
+
+    def test_strict_reports_the_1_1_extensions(self):
+        for src in (
+            's = "\\e"\n',
+            's = "\\x41"\n',
+            "t = 07:32\n",
+            "x = { a = 1, }\n",
+            "x = { a = 1,\n  b = 2 }\n",
+            "x = { a = 1 # c\n}\n",
+        ):
+            with self.subTest(src=src):
+                diags = teptris.validate(src, strict_toml_1_0=True)
+                self.assertEqual(len(diags), 1)
+                self.assertIsInstance(diags[0], teptris.Diagnostic)
+                self.assertEqual(diags[0].status, ERR_SYNTAX)
+                self.assertGreater(len(diags[0].message), 0)
+
+    def test_strict_accepts_toml_1_0(self):
+        src = 'a = 1\ns = "ok"\n[t]\nb = 2\n'
+        self.assertEqual(teptris.validate(src, strict_toml_1_0=True), [])
+        self.assertEqual(teptris.validate(src.encode("utf-8"),
+                                          strict_toml_1_0=True), [])
+        self.assertEqual(teptris.validate(bytearray(src.encode("utf-8")),
+                                          strict_toml_1_0=True), [])
+
+    def test_strict_first_diagnostic_matches_strict_loads(self):
+        src = 'a = 1\ns = "\\e"\n'
+        diags = teptris.validate(src, strict_toml_1_0=True)
+        self.assertGreaterEqual(len(diags), 1)
+        with self.assertRaises(teptris.TOMLDecodeError) as cm:
+            teptris.loads(src, strict_toml_1_0=True)
+        err = cm.exception
+        first = diags[0]
+        self.assertEqual(first.status, ERR_SYNTAX)
+        self.assertEqual(first.line, err.line)
+        self.assertEqual(first.column, err.column)
+        self.assertEqual(first.span, err.span)
+        self.assertEqual(first.message, str(err))
+
+    def test_strict_collects_multiple_errors(self):
+        src = 'a = "\\e"\nb = 07:32\nc =\n'
+        diags = teptris.validate(src, strict_toml_1_0=True)
+        self.assertEqual([d.line for d in diags], [1, 2, 3])
+        # the same document is clean in the default TOML 1.1 mode except
+        # for the genuine syntax error on line 3
+        default = teptris.validate(src)
+        self.assertEqual([d.line for d in default], [3])
+
+    def test_strict_flag_is_keyword_only(self):
+        with self.assertRaises(TypeError):
+            teptris.validate("a = 1\n", True)  # type: ignore[misc]
+
+    def test_strict_rejects_non_string_input(self):
+        for bad in (123, None, ["a = 1"]):
+            with self.subTest(bad=bad), self.assertRaises(TypeError):
+                teptris.validate(bad, strict_toml_1_0=True)
+
+
 if __name__ == "__main__":
     unittest.main()

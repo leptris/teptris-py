@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.3.42.0 (2026-12-30)
+
+- **Engine v0.3.42**: the unified TOML path lookup
+  (`teptris_document_lookup`, `teptris_node_lookup`,
+  `teptris_document_node_span` — teptris#259) and the CST mutators
+  `teptris_node_table_rename_key` / `teptris_document_table_remove`
+  (teptris#260). Every engine ref moves in the same PR (family law);
+  version = {engine 0.3.42}.{iteration 0}.
+- **`Doc.get(path)` (teptris-py#200)**: the value at a TOML path,
+  materialized exactly as `teptris.loads` does (dict/list/str/int/
+  float/bool/datetime/date/time); `None` when the path does not
+  resolve; `ValueError` on a malformed path. Routed through
+  `teptris_document_lookup`.
+- **Engine lookup adoption (teptris-py#200)**: the host path parser
+  (`_parse_path`) is gone — every `Doc` path argument (`get`, `span`,
+  `set_value`, `table_set`, `table_remove`, `array_append`,
+  `rename_key`, `remove_table`) is parsed by the engine: bare,
+  basic-quoted (escapes decoded) and literal-quoted key components,
+  0-based decimal indices on arrays and arrays of tables
+  (`items.0.sku`), whitespace around components and dots ignored.
+  `Doc.span(path)` resolves via lookup + `teptris_document_node_span`:
+  a key/value statement's value bytes or a `[table]` /
+  `[[array-of-tables]]` header, array-indexed paths included; nodes
+  with no statement of their own (the root, implicit or dotted tables,
+  array elements) and unresolved paths yield `None`.
+- **CST mutators (teptris-py#200; teptris#260)**:
+  `Doc.rename_key(table_path, key, new_key)` renames a key in place
+  (canonical spelling for the new name, a dotted key line replaces only
+  its last component, an inline-table member re-emits wholesale, a
+  same-name rename is a no-op), and `Doc.remove_table(path)` removes a
+  `[section]` table or `[[array-of-tables]]` element with its whole
+  subtree (an array node removes the whole `[[..]]` section),
+  format-preserving — standalone comment and blank lines around the
+  removed region stay. A rejection raises `ValueError` (absent key,
+  non-table target, invalid or colliding `new_key`, root/inline/
+  implicit section) and leaves the document unchanged.
+- **Strict validate (teptris-py#200)**: `teptris.validate(toml, *,
+  strict_toml_1_0=False)` passes `TEPTRIS_OPT_STRICT_TOML_1_0` through
+  to `teptris_parse_diagnostics`: the TOML 1.1-legalized constructs
+  (`\e` / `\xNN` escapes, optional seconds in times, inline-table
+  newlines/comments/trailing commas) come back as diagnostics. The
+  default stays the permissive TOML 1.1 superset.
+
 ## 0.3.41.0 (2026-12-30)
 
 - **Engine v0.3.41**: the concrete syntax tree path — `teptris_options.flags

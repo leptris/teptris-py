@@ -79,10 +79,11 @@ def loads_doc(data: TomlInput) -> Doc:
     roundtrip that runs entirely at C speed - reserialization of an
     unchanged document skips both host-object walks.
 
-    The Doc handle also carries the tooling face: sourcemap() /
-    span(path) (source-map spans, engine 0.3.40), the CST mutations
-    (set_value / table_set / table_remove / array_append, engine
-    0.3.41) and emit_preserving()."""
+    The Doc handle also carries the tooling face: get(path) (engine
+    0.3.42 path lookup), sourcemap() / span(path) (source-map spans,
+    engine 0.3.40), the CST mutations (set_value / table_set /
+    table_remove / array_append, engine 0.3.41; rename_key /
+    remove_table, engine 0.3.42) and emit_preserving()."""
     if isinstance(data, str):
         data = data.encode()
     if not isinstance(data, (bytes, bytearray)):
