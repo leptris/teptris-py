@@ -22,4 +22,28 @@ jobs:
     with:
       ref: ''
       publish: true
+      # PyPI trusted publishing matches the OIDC job_workflow_ref claim
+      # against the CALLER's workflow file (warehouse#11096: a reusable
+      # workflow cannot be the trusted publisher's workflow). The project
+      # is registered to this release.yml + environment pypi, so the
+      # upload runs in the caller-side pypi-publish job below against the
+      # shared workflow's python-publish-set artifact.
+      pypi_upload: false
     secrets: inherit
+
+  pypi-publish:
+    needs: release
+    if: needs.release.outputs.publish_needed == 'true'
+    runs-on: ubuntu-latest
+    environment: pypi
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: python-publish-set
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@v1.14.3
+        with:
+          packages-dir: dist
+          # a resumed upload must add the missing files, not fail on the
+          # ones already there (PyPI keys files by name)
+          skip-existing: true
