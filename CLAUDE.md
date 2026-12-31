@@ -10,19 +10,24 @@ ledger/plan, live in the engine's
 
 ## Operating laws (this binding)
 
-- Version = `{engine version}.{binding iteration}` (current: 0.3.4.1 =
-  engine 0.3.4, iteration 1). The engine pin is `ref:` in **all five**
-  workflows (ci, cibuildwheel, lang-tier, binding-bench, +1) — **a
-  version bump moves every pin in the same PR**.
-- Releases: tag `v{version}` → the cibuildwheel train (wheels + sdist,
-  the semalume platform matrix) → manual twine upload (the delivery doctrine, runbook:
-  [docs/PUBLISHING.md](docs/PUBLISHING.md)) → published PyPI smoke.
-  The upload unit is the run's `publish-set` artifact — wheels + sdist
-  TOGETHER (the 0.3.30/31/33 waves shipped wheels-only, #172); the
-  registry smoke (`scripts/publish_smoke.py {version}`) must pass
-  post-publish. From the 0.3.7.2 train on, the upload attaches PEP 740
-  attestations (`twine upload --attestations`, twine ≥ 6.1) — PyPI
-  releases to date carry none (X3 survey, 2026-10-20).
+- Version = `{engine version}.{binding iteration}` (current: 0.3.42.0 =
+  engine 0.3.42, iteration 0). The pin and the package version live in
+  **`leptris-runtime.toml`** (the SSOT, docs/runtime-native-release.md in
+  leptris/.github) — no workflow carries a literal engine ref; every CI
+  lane reads the pin from the SSOT, and **a version bump edits the SSOT
+  and pyproject.toml together**.
+- Releases: a version bump landing on main (`pyproject.toml` /
+  `leptris-runtime.toml`) fires `release.yml`, the caller of the shared
+  `leptris/.github` python-wheel-release workflow (sdist + the semalume
+  platform matrix, packaging-doctrine + completeness gate, tag
+  `v{version}`, GitHub release, PyPI Trusted Publishing upload of the
+  whole set — wheels + sdist together, #172). PRs touching the release
+  machinery rehearse it via `release-dryrun.yml`; `wheel-smoke.yml`
+  smokes the published wheels from PyPI after a release. The upload unit
+  is the shared workflow's `python-publish-set` artifact (wheels + sdist
+  TOGETHER); the registry smoke (`scripts/publish_smoke.py {version}`)
+  must pass post-publish. The upload rides the shared workflow's
+  `pypa/gh-action-pypi-publish` step (PEP 740 attestations by default).
 - Every release is gated by a published-wheel smoke: install from
   PyPI, loads/dumps roundtrip, `teptris.engine_version()` == the pin,
   datetime materialization is real (`datetime.time` for local times),

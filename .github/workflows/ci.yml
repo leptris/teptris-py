@@ -36,16 +36,25 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Read the engine pin from the SSOT
+        id: ssot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^engine_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' leptris-runtime.toml)"
+          [ -n "$tag" ] || { echo "::error::engine_version missing from leptris-runtime.toml"; exit 1; }
+          echo "engine_tag=v${tag}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
-      - name: Checkout libteptris (main)
+      - name: Checkout libteptris (the SSOT pin)
         uses: actions/checkout@v7
         with:
           repository: leptris/teptris
           path: libteptris-src
-          ref: main
+          ref: ${{ steps.ssot.outputs.engine_tag }}
 
       - name: Install build tooling
         shell: bash
@@ -152,12 +161,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Checkout libteptris (the C core)
+      - name: Read the engine pin from the SSOT
+        id: ssot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^engine_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' leptris-runtime.toml)"
+          [ -n "$tag" ] || { echo "::error::engine_version missing from leptris-runtime.toml"; exit 1; }
+          echo "engine_tag=v${tag}" >> "$GITHUB_OUTPUT"
+      - name: Checkout libteptris (the SSOT pin)
         uses: actions/checkout@v7
         with:
           repository: leptris/teptris
           path: libteptris-src
-          ref: v0.3.42
+          ref: ${{ steps.ssot.outputs.engine_tag }}
       - name: Build + round-trip in Alpine container
         run: |
           docker run --rm -v "$PWD:/work" \
@@ -185,12 +202,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Checkout libteptris (the C core)
+      - name: Read the engine pin from the SSOT
+        id: ssot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^engine_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' leptris-runtime.toml)"
+          [ -n "$tag" ] || { echo "::error::engine_version missing from leptris-runtime.toml"; exit 1; }
+          echo "engine_tag=v${tag}" >> "$GITHUB_OUTPUT"
+      - name: Checkout libteptris (the SSOT pin)
         uses: actions/checkout@v7
         with:
           repository: leptris/teptris
           path: libteptris-src
-          ref: v0.3.42
+          ref: ${{ steps.ssot.outputs.engine_tag }}
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -225,10 +250,18 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - name: Read the engine pin from the SSOT
+        id: ssot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^engine_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' leptris-runtime.toml)"
+          [ -n "$tag" ] || { echo "::error::engine_version missing from leptris-runtime.toml"; exit 1; }
+          echo "engine_tag=v${tag}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           repository: leptris/teptris
-          ref: v0.3.42
+          ref: ${{ steps.ssot.outputs.engine_tag }}
           path: engine
       - uses: actions/setup-python@v7
         with:
