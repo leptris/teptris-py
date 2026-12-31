@@ -846,9 +846,10 @@ static PyObject *dumps_with(PyObject *obj,
  * The dict walk encodes the writer op-stream directly: one pass over
  * the host objects, valid TOML out of teptris_writer_finish - the
  * builder DOM + document_emit round-trip is gone. Section ordering:
- * TOML forbids keys after a sub-table header, so each dict is walked
- * twice (scalars, then containers); output value order within a table
- * is scalar-first by contract. */
+ * TOML forbids keys after a sub-table header, so a table's values
+ * (scalars and inline arrays) encode before its section containers
+ * (tables and AoTs); the walk defers the containers, keeping their
+ * order, so each dict is visited once. */
 
 typedef struct {
     uint8_t *p;
@@ -856,6 +857,7 @@ typedef struct {
     int err; /* 1 = alloc failure; 2 = a key exceeds the writer op
                 grammar's 255-byte cap -> dumps_writer falls back to
                 the builder path */
+    int heap; /* p was grown past the caller's stack buffer */
 } obuf;
 
 static void ob_reserve(obuf *b, size_t extra) {
@@ -863,10 +865,17 @@ static void ob_reserve(obuf *b, size_t extra) {
     if (b->len + extra <= b->cap) return;
     size_t ncap = b->cap ? b->cap : 256;
     while (b->len + extra > ncap) ncap *= 2;
-    uint8_t *np = PyMem_Realloc(b->p, ncap);
+    uint8_t *np;
+    if (b->heap) {
+        np = PyMem_Realloc(b->p, ncap);
+    } else {
+        np = PyMem_Malloc(ncap);
+        if (np && b->len) memcpy(np, b->p, b->len);
+    }
     if (!np) { b->err = 1; return; }
     b->p = np;
     b->cap = ncap;
+    b->heap = 1;
 }
 
 /* one capacity check + a raw span write per op: the per-byte ob_put
@@ -1034,10 +1043,7 @@ static int w_scalar(obuf *b, const char *key, size_t klen, PyObject *v) {
     return -1;
 }
 
-static int w_value(obuf *b, PyObject *v);
-
-static int w_table_members(obuf *b, PyObject *obj);
-static int w_table_scalars(obuf *b, PyObject *obj);
+static int w_table_emit(obuf *b, PyObject *obj);
 
 static int w_list(obuf *b, PyObject *v) {
     if (Py_EnterRecursiveCall(" while dumping a list")) return -1;
@@ -1047,8 +1053,7 @@ static int w_list(obuf *b, PyObject *v) {
         PyObject *el = PyList_GetItem(v, i);
         if (PyDict_Check(el)) {
             ob_byte(b, 0x0B); /* inline table */
-            rc = w_table_scalars(b, el);
-            if (rc == 0) rc = w_table_members(b, el);
+            rc = w_table_emit(b, el);
             if (rc == 0) ob_byte(b, 0x0C);
         } else if (PyList_Check(el)) {
             ob_byte(b, 0x09);
@@ -1062,17 +1067,9 @@ static int w_list(obuf *b, PyObject *v) {
     return rc;
 }
 
-/* a nested table: that dict's scalars first, then its sub-tables */
-static int w_table_full(obuf *b, PyObject *obj) {
-    int rc = w_table_scalars(b, obj);
-    if (rc == 0) rc = w_table_members(b, obj);
-    return rc;
-}
-
 /* an array of tables: a non-empty list whose elements are all dicts
- * (teptris-py#197 — only these are [[aot]] sections, emitted by pass 2;
- * every other list is an inline array value and goes in pass 1, before
- * any section opens) */
+ * (teptris-py#197 — only these are [[aot]] sections, emitted after the
+ * table's values; every other list is an inline array value) */
 static int w_is_aot(PyObject *v) {
     Py_ssize_t n = PyList_Size(v);
     if (n == 0) return 0;
@@ -1082,41 +1079,100 @@ static int w_is_aot(PyObject *v) {
     return 1;
 }
 
-static int w_container_value(obuf *b, PyObject *v) {
+/* inline array value: [] -> EMPTY-ARRAY op, else BEGIN-ARRAY/CLOSE */
+static int w_inline_array(obuf *b, PyObject *v) {
+    if (Py_EnterRecursiveCall(" while dumping a container")) return -1;
+    int rc = 0;
+    if (PyList_Size(v) == 0) {
+        ob_byte(b, 0x0E); /* empty array */
+    } else {
+        ob_byte(b, 0x09); /* inline array */
+        rc = w_list(b, v);
+        if (rc == 0) ob_byte(b, 0x0C);
+    }
+    Py_LeaveRecursiveCall();
+    return rc;
+}
+
+/* section container: a table ({}) or an array of tables (a non-empty
+ * list of dicts, classified by w_is_aot at the walk) */
+static int w_section_value(obuf *b, PyObject *v) {
     if (Py_EnterRecursiveCall(" while dumping a container")) return -1;
     int rc = 0;
     if (PyDict_Check(v)) {
         ob_byte(b, 0x08);
-        rc = w_table_full(b, v);
+        rc = w_table_emit(b, v);
         if (rc == 0) ob_byte(b, 0x0C);
-    } else if (PyList_Check(v)) {
+    } else {
         Py_ssize_t n = PyList_Size(v);
-        if (n == 0) {
-            ob_byte(b, 0x0E); /* empty array */
-            rc = 0;
-        } else if (w_is_aot(v)) {
-            ob_byte(b, 0x0A); /* AOT */
-            for (Py_ssize_t i = 0; rc == 0 && i < n; i++) {
-                ob_byte(b, 0x08); /* element */
-                rc = w_table_full(b, PyList_GetItem(v, i));
-                if (rc == 0) ob_byte(b, 0x0C);
-            }
-            ob_byte(b, 0x0C); /* close AOT */
-        } else {
-            ob_byte(b, 0x09); /* inline array */
-            rc = w_list(b, v);
+        ob_byte(b, 0x0A); /* AOT */
+        for (Py_ssize_t i = 0; rc == 0 && i < n; i++) {
+            ob_byte(b, 0x08); /* element */
+            rc = w_table_emit(b, PyList_GetItem(v, i));
             if (rc == 0) ob_byte(b, 0x0C);
         }
-    } else {
-        rc = w_scalar(b, NULL, 0, v);
+        ob_byte(b, 0x0C); /* close AOT */
     }
     Py_LeaveRecursiveCall();
     return rc;
 }
 
-/* pass 2: tables and arrays of tables (section containers) */
-static int w_table_members(obuf *b, PyObject *obj) {
+/* A table's values emit before its section containers (once a section
+ * is open a root-level array op is TEPTRIS_ERR_STATE; teptris-py#197,
+ * mirroring teptris-rs's enc_table_scalars). The single walk defers
+ * table / AoT entries with owned references; most tables hold few
+ * containers, so the first slots live on the stack. */
+#define W_DEFER_STACK 8
+
+typedef struct {
+    PyObject *key, *val;
+} wdefer_pair;
+
+typedef struct {
+    wdefer_pair s[W_DEFER_STACK];
+    wdefer_pair *p;
+    Py_ssize_t n, cap;
+} wdefer;
+
+static void wdefer_init(wdefer *d) {
+    d->p = NULL;
+    d->n = 0;
+    d->cap = W_DEFER_STACK;
+}
+
+static int wdefer_push(wdefer *d, PyObject *k, PyObject *v) {
+    if (d->n == d->cap) {
+        Py_ssize_t ncap = d->cap * 2;
+        wdefer_pair *np = d->p
+            ? PyMem_Realloc(d->p, sizeof(wdefer_pair) * (size_t)ncap)
+            : PyMem_Malloc(sizeof(wdefer_pair) * (size_t)ncap);
+        if (!np) { PyErr_NoMemory(); return -1; }
+        if (!d->p) memcpy(np, d->s, sizeof(wdefer_pair) * (size_t)d->n);
+        d->p = np;
+        d->cap = ncap;
+    }
+    wdefer_pair *e = d->p ? &d->p[d->n] : &d->s[d->n];
+    e->key = Py_NewRef(k);
+    e->val = Py_NewRef(v);
+    d->n++;
+    return 0;
+}
+
+static void wdefer_clear(wdefer *d) {
+    for (Py_ssize_t i = 0; i < d->n; i++) {
+        wdefer_pair *e = d->p ? &d->p[i] : &d->s[i];
+        Py_DECREF(e->key);
+        Py_DECREF(e->val);
+    }
+    if (d->p) PyMem_Free(d->p);
+}
+
+/* one walk per table: its values in insertion order, then its section
+ * containers in insertion order */
+static int w_table_emit(obuf *b, PyObject *obj) {
     if (Py_EnterRecursiveCall(" while dumping a table")) return -1;
+    wdefer d;
+    wdefer_init(&d);
     PyObject *k, *v;
     Py_ssize_t pos = 0;
     int rc = 0;
@@ -1126,44 +1182,37 @@ static int w_table_members(obuf *b, PyObject *obj) {
             rc = -1;
             break;
         }
-        if (PyDict_Check(v) || (PyList_Check(v) && w_is_aot(v))) {
+        if (PyDict_Check(v)) {
+            rc = wdefer_push(&d, k, v);
+            continue;
+        }
+        if (PyList_Check(v)) {
+            if (w_is_aot(v)) {
+                rc = wdefer_push(&d, k, v);
+                continue;
+            }
             Py_ssize_t klen;
             const char *ks = w_key_borrow(k, &klen);
             if (!ks) { rc = -1; break; }
             ob_key(b, ks, (size_t)klen);
-            rc = w_container_value(b, v);
+            rc = w_inline_array(b, v);
+            continue;
         }
-    }
-    Py_LeaveRecursiveCall();
-    return rc;
-}
-
-/* pass 1: scalars and inline arrays — a table's own non-AoT lists are
- * values and must be emitted before any nested table section opens
- * (once a section is open a root-level array op is TEPTRIS_ERR_STATE;
- * teptris-py#197, mirroring teptris-rs's enc_table_scalars) */
-static int w_table_scalars(obuf *b, PyObject *obj) {
-    PyObject *k, *v;
-    Py_ssize_t pos = 0;
-    int rc = 0;
-    while (rc == 0 && PyDict_Next(obj, &pos, &k, &v)) {
-        if (!PyUnicode_Check(k)) {
-            PyErr_SetString(PyExc_TypeError, "keys must be strings");
-            rc = -1;
-            break;
-        }
-        if (PyDict_Check(v)) continue;
-        if (PyList_Check(v) && w_is_aot(v)) continue;
         Py_ssize_t klen;
         const char *ks = w_key_borrow(k, &klen);
         if (!ks) { rc = -1; break; }
-        if (PyList_Check(v)) {
-            ob_key(b, ks, (size_t)klen);
-            rc = w_container_value(b, v);
-        } else {
-            rc = w_scalar(b, ks, (size_t)klen, v);
-        }
+        rc = w_scalar(b, ks, (size_t)klen, v);
     }
+    for (Py_ssize_t i = 0; rc == 0 && i < d.n; i++) {
+        wdefer_pair *e = d.p ? &d.p[i] : &d.s[i];
+        Py_ssize_t klen;
+        const char *ks = w_key_borrow(e->key, &klen);
+        if (!ks) { rc = -1; break; }
+        ob_key(b, ks, (size_t)klen);
+        rc = w_section_value(b, e->val);
+    }
+    wdefer_clear(&d);
+    Py_LeaveRecursiveCall();
     return rc;
 }
 
@@ -1173,25 +1222,27 @@ static PyObject *dumps_writer(PyObject *obj) {
                         "dumps() expects a dict at the top level");
         return NULL;
     }
-    obuf b = {NULL, 0, 0, 0};
-    int rc = w_table_scalars(&b, obj);
-    if (rc == 0) rc = w_table_members(&b, obj);
+    /* small documents encode into a stack buffer: no op-buffer heap
+     * round-trip per call; larger ones spill to the heap and grow */
+    uint8_t stack_ops[512];
+    obuf b = {stack_ops, 0, sizeof(stack_ops), 0, 0};
+    int rc = w_table_emit(&b, obj);
     if (rc == 0 && b.err == 2) {
         /* a key over the writer's 255-byte op cap: the builder +
          * document_emit path has no such cap (the teptris-rs dump
          * fallback) */
-        PyMem_Free(b.p);
+        if (b.heap) PyMem_Free(b.p);
         return dumps_with(obj, teptris_document_emit);
     }
     if (rc == 0 && b.err) {
-        PyMem_Free(b.p);
+        if (b.heap) PyMem_Free(b.p);
         return PyErr_NoMemory();
     }
     if (rc == 0) {
         ob_byte(&b, 0x00); /* END */
         teptris_writer *w = teptris_writer_new();
         if (!w) {
-            PyMem_Free(b.p);
+            if (b.heap) PyMem_Free(b.p);
             return PyErr_NoMemory();
         }
         teptris_status st = teptris_writer_feed(w, b.p, b.len);
@@ -1199,7 +1250,7 @@ static PyObject *dumps_writer(PyObject *obj) {
         size_t len = 0;
         if (st == TEPTRIS_OK) st = teptris_writer_finish(w, &buf, &len);
         teptris_writer_free(w);
-        PyMem_Free(b.p);
+        if (b.heap) PyMem_Free(b.p);
         if (st != TEPTRIS_OK) {
             PyErr_SetString(PyExc_TypeError, teptris_status_string(st));
             return NULL;
@@ -1208,15 +1259,96 @@ static PyObject *dumps_writer(PyObject *obj) {
         free(buf);
         return out;
     }
-    PyMem_Free(b.p);
+    if (b.heap) PyMem_Free(b.p);
     return NULL;
 }
 
-static PyObject *ext_dumps(PyObject *self, PyObject *args) {
+static PyObject *dumps_one(PyObject *obj) {
+    PyObject *out = dumps_writer(obj); /* fused writer path: no DOM */
+    if (out != NULL || !PyErr_ExceptionMatches(PyExc_RecursionError)) {
+        return out;
+    }
+    /* name the engine's 512 ceiling: the C walk raises Python's bare
+     * RecursionError, which reads as a host bug rather than a
+     * document shape (ruby's binding names it the same way) */
+    PyObject *cause;
+#if PY_VERSION_HEX >= 0x030C0000
+    cause = PyErr_GetRaisedException(); /* steals */
+#else
+    PyObject *ptype = NULL, *ptraceback = NULL;
+    PyErr_Fetch(&ptype, &cause, &ptraceback);
+    PyErr_NormalizeException(&ptype, &cause, &ptraceback);
+    if (cause != NULL && ptraceback != NULL &&
+        PyException_SetTraceback(cause, ptraceback) < 0) {
+        PyErr_Clear();
+    }
+    Py_XDECREF(ptype);
+    Py_XDECREF(ptraceback);
+#endif
+    PyObject *exc = PyObject_CallFunction(
+        PyExc_ValueError, "s",
+        "nesting too deep (> 512; the value's nesting exceeds the "
+        "engine ceiling)");
+    if (exc == NULL) {
+        Py_XDECREF(cause);
+        return NULL;
+    }
+    if (cause != NULL) {
+        Py_INCREF(cause);
+        PyException_SetCause(exc, cause);   /* steals */
+        PyException_SetContext(exc, cause); /* steals */
+    }
+    PyErr_SetObject(PyExc_ValueError, exc);
+    Py_DECREF(exc);
+    return NULL;
+}
+
+/* METH_FASTCALL | METH_KEYWORDS: dumps(obj) skips the wrapper frame
+ * and the args tuple on the hot path; keyword calls (dumps(obj=...))
+ * keep the Python signature's errors and meaning. */
+static PyObject *ext_dumps(PyObject *self, PyObject *const *args,
+                           Py_ssize_t nargs, PyObject *kwnames) {
     (void)self;
     PyObject *obj;
-    if (!PyArg_ParseTuple(args, "O", &obj)) return NULL;
-    return dumps_writer(obj); /* fused writer path: no DOM */
+    Py_ssize_t nkw = kwnames == NULL ? 0 : PyTuple_GET_SIZE(kwnames);
+    if (nkw == 0) {
+        if (nargs == 0) {
+            PyErr_SetString(PyExc_TypeError,
+                            "dumps() missing 1 required positional "
+                            "argument: 'obj'");
+            return NULL;
+        }
+        if (nargs != 1) {
+            PyErr_Format(PyExc_TypeError,
+                         "dumps() takes 1 positional argument but %zd "
+                         "were given", nargs);
+            return NULL;
+        }
+        obj = args[0];
+    } else {
+        PyObject *kw0 = PyTuple_GET_ITEM(kwnames, 0);
+        if (PyUnicode_CompareWithASCIIString(kw0, "obj") != 0) {
+            PyErr_Format(PyExc_TypeError,
+                         "dumps() got an unexpected keyword argument '%U'",
+                         kw0);
+            return NULL;
+        }
+        if (nargs > 0) {
+            PyErr_SetString(PyExc_TypeError,
+                            "dumps() got multiple values for argument "
+                            "'obj'");
+            return NULL;
+        }
+        if (nkw != 1) {
+            PyObject *kw1 = PyTuple_GET_ITEM(kwnames, 1);
+            PyErr_Format(PyExc_TypeError,
+                         "dumps() got an unexpected keyword argument '%U'",
+                         kw1);
+            return NULL;
+        }
+        obj = args[0];
+    }
+    return dumps_one(obj);
 }
 
 /* Natural JSON (engine 0.3.0): real numbers, booleans, RFC 3339
@@ -2292,7 +2424,8 @@ static PyMethodDef methods[] = {
      "(no Python objects); pair with dumps_doc."},
     {"dumps_doc", ext_dumps_doc, METH_O,
      "dumps_doc(doc) -> str: emit a loads_doc() document at C speed."},
-    {"dumps", ext_dumps, METH_VARARGS,
+    {"dumps", (PyCFunction)(void (*)(void))ext_dumps,
+     METH_FASTCALL | METH_KEYWORDS,
      "Serialize a dict tree to canonical TOML via the shared emitter."},
     {"dumps_json_natural", ext_dumps_json_natural, METH_VARARGS,
      "Serialize a dict tree to natural JSON (real numbers, booleans, "
