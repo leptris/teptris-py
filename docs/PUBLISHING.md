@@ -26,23 +26,29 @@ and the `publish` job uploads every file in it.
    `publish: true`. It can also be dispatched manually
    (`gh workflow run release.yml -R leptris/teptris-py`).
 
-The publish job is check-first and idempotent: it compares the
+The shared publish job is check-first and idempotent: it compares the
 publish-set filenames with the PyPI release's live files, creates the
-tag `v{package_version}` only when missing, creates the GitHub release
-with the wheel + sdist assets, and uploads the missing files to PyPI
-through Trusted Publishing (OIDC, `environment: pypi`, `skip-existing`
-so a resumed upload adds what is missing).
+tag `v{package_version}` only when missing, and creates the GitHub
+release with the wheel + sdist assets. The PyPI upload itself runs in
+the caller-side `pypi-publish` job (`release.yml`, `environment: pypi`,
+`pypa/gh-action-pypi-publish` with `skip-existing` so a resumed upload
+adds what is missing) — the shared call passes `pypi_upload: false`
+because PyPI's trusted-publisher check matches the OIDC
+`job_workflow_ref` claim and a reusable workflow cannot be the trusted
+publisher's workflow (warehouse#11096).
 
 ## Owner setup (once per repo)
 
 - **PyPI Trusted Publisher** for project `teptris`: owner `leptris`,
   repository `teptris-py`, workflow filename `release.yml`,
   environment `pypi`.
-- If PyPI rejects the upload on the reusable-workflow OIDC claim
-  (warehouse#11096), set `pypi_upload: false` on the `release.yml`
-  caller and add the caller-side `pypi-publish` job
-  (docs/runtime-native-release.md §5.1.1) — it runs in this repo's own
-  workflow file, which is the one the registration names.
+- The registration must name this repo's `release.yml` (the caller) and
+  the upload must run in a job defined in that file — it does
+  (`pypi-publish`, `pypi_upload: false` on the shared call). The earlier
+  in-shared-workflow upload was rejected with `invalid-publisher`
+  (reusable workflow not supported by PyPI Trusted Publishing); with
+  the caller-side job the OIDC claims carry `workflow_ref` and
+  `job_workflow_ref` both pointing at `teptris-py/.../release.yml`.
 
 ## Post-publish (before calling the wave done)
 

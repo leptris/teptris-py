@@ -26,8 +26,14 @@ ledger/plan, live in the engine's
   smokes the published wheels from PyPI after a release. The upload unit
   is the shared workflow's `python-publish-set` artifact (wheels + sdist
   TOGETHER); the registry smoke (`scripts/publish_smoke.py {version}`)
-  must pass post-publish. The upload rides the shared workflow's
-  `pypa/gh-action-pypi-publish` step (PEP 740 attestations by default).
+  must pass post-publish. The upload runs in this repo's caller-side
+  `pypi-publish` job (`environment: pypi`, `pypa/gh-action-pypi-publish`,
+  PEP 740 attestations by default) on the shared workflow's
+  `python-publish-set` artifact — `pypi_upload: false` on the shared
+  call, because PyPI's trusted-publisher check matches the
+  `job_workflow_ref` claim and a reusable workflow cannot be the
+  trusted publisher's workflow (warehouse#11096; see
+  docs/PUBLISHING.md).
 - Every release is gated by a published-wheel smoke: install from
   PyPI, loads/dumps roundtrip, `teptris.engine_version()` == the pin,
   datetime materialization is real (`datetime.time` for local times),
