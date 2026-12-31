@@ -1,0 +1,25 @@
+name: release
+
+on:
+  workflow_dispatch:
+  # auto-release: a version bump landing on main IS the decision
+  push:
+    branches: [main]
+    paths: ['pyproject.toml', 'leptris-runtime.toml']
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  id-token: write
+  actions: read
+
+jobs:
+  release:
+    uses: leptris/.github/.github/workflows/python-wheel-release.yml@main
+    with:
+      ref: ''
+      publish: true
+    secrets: inherit

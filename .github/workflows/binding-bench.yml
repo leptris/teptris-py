@@ -26,12 +26,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Checkout libteptris (the C core)
+      - name: Read the engine pin from the SSOT
+        id: ssot
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^engine_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' leptris-runtime.toml)"
+          [ -n "$tag" ] || { echo "::error::engine_version missing from leptris-runtime.toml"; exit 1; }
+          echo "engine_tag=v${tag}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout libteptris (the SSOT pin)
         uses: actions/checkout@v7
         with:
           repository: leptris/teptris
           path: libteptris-src
-          ref: v0.3.42
+          ref: ${{ steps.ssot.outputs.engine_tag }}
 
       - uses: actions/setup-python@v7
         with:

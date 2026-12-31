@@ -1,0 +1,32 @@
+# leptris-runtime.toml — the runtime SSOT (docs/runtime-native-release.md
+# in leptris/.github). Every matrix, image pin, completeness gate and
+# version check in the shared release workflows is derived from this file:
+# no workflow inlines the engine pin, the floor, a minor or a platform.
+engine_repo = "leptris/teptris"
+engine_version = "0.3.42"
+package_version = "0.3.42.0"
+runtime = "python"
+
+[python]
+floor = "3.10"
+# Every wheel is version-specific (cp3NN-cp3NN): the extension uses the
+# full CPython C API (no limited-API/abi3 line exists).
+abi = "versioned"
+minors = ["3.10", "3.11", "3.12", "3.13", "3.14"]
+free_threaded = "3.14"
+# native and qemu-free cells build the free-threaded interpreter; the
+# emulated / 32-bit cells ship the standard build only.
+free_threaded_platforms = [
+  "manylinux2014_x86_64", "manylinux2014_aarch64",
+  "musllinux_1_2_x86_64", "musllinux_1_2_aarch64",
+  "macosx_universal2", "win_amd64", "win_arm64",
+]
+platforms = [
+  "manylinux2014_x86_64", "manylinux2014_aarch64", "manylinux2014_i686",
+  "manylinux2014_armv7l", "manylinux2014_ppc64le", "manylinux2014_s390x",
+  "manylinux_2_39_riscv64",
+  "musllinux_1_2_x86_64", "musllinux_1_2_aarch64", "musllinux_1_2_i686",
+  "musllinux_1_2_armv7l",
+  "macosx_universal2", "win32", "win_amd64", "win_arm64",
+]
+engine_version_getter = "engine_version"
