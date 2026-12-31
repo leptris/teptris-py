@@ -56,6 +56,9 @@ class Loads(unittest.TestCase):
         with self.assertRaises(ValueError) as cm:
             teptris.dumps(deep)
         self.assertIn("nesting too deep", str(cm.exception))
+        # the C walk raises RecursionError; the native translation names
+        # the ceiling and keeps the original exception as the cause
+        self.assertIsInstance(cm.exception.__cause__, RecursionError)
 
     def test_dumps_mixed_array_regression(self):
         # the engine writer v0.3.10 read the array-element null-key
@@ -189,6 +192,88 @@ class Dumps(unittest.TestCase):
             key = "k" * n
             obj = {key: "v", "sub": {key: {"deep": 1}}, "arr": [{key: 2}]}
             self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+        # a long key after enough containers to spill the op buffer and
+        # the deferred list to the heap still takes the fallback cleanly
+        obj = {"s": 1}
+        obj.update({f"t{i}": {"x": i} for i in range(20)})
+        obj["k" * 300] = "v"
+        self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+
+    def test_many_section_containers_spill_and_keep_order(self):
+        # the single-walk table encoder defers section containers
+        # (tables / AoTs) past its values; more than 8 spill the deferred
+        # list from its stack slots to the heap (teptris-py#205)
+        obj = {"s": 1, "arr": [1, 2]}
+        sections = []
+        for i in range(24):
+            if i % 2:
+                obj[f"t{i:02d}"] = {"x": i, "sub": {f"k{i}": [i, {"in": i}]}}
+                sections.append(f"[t{i:02d}]")
+            else:
+                obj[f"a{i:02d}"] = [{"n": i}, {"n": i + 1}]
+                sections.append(f"[[a{i:02d}]]")
+        obj["s2"] = "tail"
+        out = teptris.dumps(obj)
+        self.assertEqual(teptris.loads(out), obj)
+        # values first (scalar + inline array in insertion order), then
+        # sections in insertion order
+        self.assertTrue(out.startswith("s = 1\narr = [1, 2]\ns2 = 'tail'\n"))
+        positions = [out.index(h) for h in sections]
+        self.assertEqual(positions, sorted(positions))
+        # a nested table with more containers than stack slots too
+        obj = {"root": {f"t{i}": {"n": i} for i in range(20)}}
+        self.assertEqual(teptris.loads(teptris.dumps(obj)), obj)
+
+    def test_deferred_container_error_cleanup(self):
+        # errors raised while values encode, after the deferred list has
+        # spilled to the heap, still unwind cleanly
+        obj = {f"t{i}": {"x": i} for i in range(20)}
+        obj["bad"] = object()
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps(obj)
+        self.assertIn("cannot dump", str(cm.exception))
+        obj = {f"t{i}": {"x": i} for i in range(20)}
+        obj[1] = 2
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps(obj)
+        self.assertIn("keys must be strings", str(cm.exception))
+        obj = {f"t{i}": {"x": i} for i in range(20)}
+        obj["x"] = {"inner": object()}
+        with self.assertRaises(TypeError):
+            teptris.dumps(obj)
+        # a deferred container key that cannot encode as UTF-8 fails in
+        # the section pass with the same UnicodeEncodeError
+        obj = {f"t{i}": {"x": i} for i in range(20)}
+        obj["\ud800"] = {"x": 1}
+        with self.assertRaises(UnicodeEncodeError):
+            teptris.dumps(obj)
+
+    def test_op_stream_spills_past_the_stack_buffer(self):
+        # the small-document stack op buffer (512 B) grows to the heap
+        # for larger documents without changing the output
+        obj = {f"key{i:03d}": f"value-{i}-{'x' * 20}" for i in range(120)}
+        obj["nested"] = {"a": list(range(40)),
+                         "b": {"c": [{"d": i} for i in range(10)]}}
+        out = teptris.dumps(obj)
+        self.assertEqual(teptris.loads(out), obj)
+
+    def test_dumps_native_call_shape(self):
+        # dumps is the native function (METH_FASTCALL|METH_KEYWORDS):
+        # positional and keyword forms match the Python signature
+        self.assertEqual(teptris.dumps({"a": 1}), "a = 1\n")
+        self.assertEqual(teptris.dumps(obj={"a": 1}), "a = 1\n")
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps()
+        self.assertIn("missing 1 required positional argument", str(cm.exception))
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps({}, {})
+        self.assertIn("takes 1 positional argument", str(cm.exception))
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps(foo=1)
+        self.assertIn("unexpected keyword argument 'foo'", str(cm.exception))
+        with self.assertRaises(TypeError) as cm:
+            teptris.dumps({}, obj={})
+        self.assertIn("multiple values for argument 'obj'", str(cm.exception))
 
 
 class EngineVersion(unittest.TestCase):
