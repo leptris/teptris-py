@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.43.0 (2026-12-31)
+
+- **Engine v0.3.43**: the fuzz-lane fixes — `teptris_parse_diagnostics`
+  caches the error line/BOL cursor instead of rescanning src -> pos per
+  error (teptris#271) and `teptris_cst_emit` indexes table entries by
+  value instead of scanning the owner table per statement (teptris#274).
+  Every engine ref moves in the same PR (family law);
+  version = {engine 0.3.43}.{iteration 0}. No binding API changes.
 ## 0.3.42.0 (2026-12-30)
 
 - **Engine v0.3.42**: the unified TOML path lookup
