@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.45.0 (2027-01-01)
+
+- **Engine v0.3.45**: the streaming-writer / emit wave (teptris-rs#127,
+  teptris#289) — the engine writer gains the raw-number op (`0x10`,
+  exact numeric passthrough), `teptris_writer_drain` for incremental
+  sinks and the Ruby `Float#inspect` float style. This binding's API is
+  unchanged. Every engine ref moves in the same PR (family law);
+  version = {engine 0.3.45}.{iteration 0}. No binding API changes.
 ## 0.3.44.0 (2027-01-01)
 
 - **Engine v0.3.44**: the small-document wave (teptris#284) — the

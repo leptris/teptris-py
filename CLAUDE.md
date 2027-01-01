@@ -10,8 +10,8 @@ ledger/plan, live in the engine's
 
 ## Operating laws (this binding)
 
-- Version = `{engine version}.{binding iteration}` (current: 0.3.44.0 =
-  engine 0.3.44, iteration 0). The pin and the package version live in
+- Version = `{engine version}.{binding iteration}` (current: 0.3.45.0 =
+  engine 0.3.45, iteration 0). The pin and the package version live in
   **`leptris-runtime.toml`** (the SSOT, docs/runtime-native-release.md in
   leptris/.github) — no workflow carries a literal engine ref; every CI
   lane reads the pin from the SSOT, and **a version bump edits the SSOT
