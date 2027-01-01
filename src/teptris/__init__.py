@@ -107,14 +107,16 @@ def loads(data: TomlInput, *, strict_toml_1_0: bool = False) -> dict[str, Any]:
     inline tables) are rejected with TOMLDecodeError, so an accepted
     document is portable to a TOML 1.0-only parser. The default (False)
     is the permissive TOML 1.1 superset."""
-    if isinstance(data, str):
-        data = data.encode("utf-8")
-    elif not isinstance(data, (bytes, bytearray)):
-        raise TypeError("loads() expects str or bytes")
+    # str/bytes go straight to the C extension, which borrows the
+    # object's UTF-8 buffer (no encode copy); bytearray becomes bytes
+    # first (mutable input). The C side rejects any other type with the
+    # same TypeError message the wrapper used to raise.
+    if isinstance(data, bytearray):
+        data = bytes(data)
     try:
         if strict_toml_1_0:
-            return _loads_mode(bytes(data), 1)
-        return _loads(bytes(data))
+            return _loads_mode(data, 1)
+        return _loads(data)
     except _DecodeError as e:
         raise _decode_error(e) from None
 
