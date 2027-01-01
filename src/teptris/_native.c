@@ -184,13 +184,20 @@ static PyObject *obj_from_node(const teptris_node *n) {
 static PyObject *load_common(PyObject *obj, int strict) {
     const char *data = NULL;
     Py_ssize_t len = 0;
-    PyObject *keepalive = NULL;
     if (PyUnicode_Check(obj)) {
-        keepalive = PyUnicode_AsUTF8String(obj);
-        if (!keepalive) return NULL;
-        data = PyBytes_AsString(keepalive);
-        len = PyBytes_Size(keepalive);
+        /* borrowed UTF-8, no copy: the str is the caller's argument
+         * (alive for the whole call) and immutable, so the UTF-8 buffer
+         * stays valid and unchanged across parse + materialization —
+         * the engine only reads the input (key views point into it).
+         * Lone surrogates raise UnicodeEncodeError here, as the old
+         * str.encode("utf-8") in the Python wrapper did. This also
+         * retires a latent dangling buffer: the old
+         * PyUnicode_AsUTF8String copy was DECREF'd right after the
+         * parse while the document's key views still pointed into it. */
+        data = PyUnicode_AsUTF8AndSize(obj, &len);
+        if (data == NULL) return NULL;
     } else if (PyBytes_Check(obj)) {
+        /* immutable bytes, same borrow (unchanged behaviour) */
         data = PyBytes_AsString(obj);
         len = PyBytes_Size(obj);
     } else {
@@ -202,7 +209,6 @@ static PyObject *load_common(PyObject *obj, int strict) {
     if (strict) opts.flags = TEPTRIS_OPT_STRICT_TOML_1_0;
     teptris_status st =
         teptris_parse(data, (size_t)len, strict ? &opts : NULL, &doc);
-    Py_XDECREF(keepalive);
     if (st != TEPTRIS_OK) {
         /* e points into the document's memory: read everything needed
          * BEFORE teptris_document_free — the allocations between here
@@ -1747,12 +1753,12 @@ static PyObject *ext_plan_emit(PyObject *self, PyObject *args) {
     if (!plan) return NULL;
     const char *data = NULL;
     Py_ssize_t len = 0;
-    PyObject *keepalive = NULL;
     if (PyUnicode_Check(obj)) {
-        keepalive = PyUnicode_AsUTF8String(obj);
-        if (!keepalive) return NULL;
-        data = PyBytes_AsString(keepalive);
-        len = PyBytes_Size(keepalive);
+        /* borrowed UTF-8 (see load_common): immutable, argument-alive,
+         * no copy — and the document's key views stay valid across the
+         * walk */
+        data = PyUnicode_AsUTF8AndSize(obj, &len);
+        if (data == NULL) return NULL;
     } else if (PyBytes_Check(obj)) {
         data = PyBytes_AsString(obj);
         len = PyBytes_Size(obj);
@@ -1763,7 +1769,6 @@ static PyObject *ext_plan_emit(PyObject *self, PyObject *args) {
     }
     teptris_document *doc = NULL;
     teptris_status st = teptris_parse(data, (size_t)len, NULL, &doc);
-    Py_XDECREF(keepalive);
     if (st != TEPTRIS_OK) {
         /* read e BEFORE the free — it points into the document */
         const teptris_error *e = teptris_document_error(doc);
