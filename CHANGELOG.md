@@ -252,7 +252,7 @@ history; dates are the ride/release commit dates.
 - **0.3.19.1** — the schema tests run under unittest.
 - **0.3.20.0** — the schema face: `compile_schema` / `Schema.validate` over engine 0.3.20.
 - **0.3.21.0** — engine 0.3.21 (the taplo parity surface).
-- **0.3.22.0** — engine 0.3.22 (the 2026 SOTA surface).
+- **0.3.22.0** — engine 0.3.22 (the 2026 schema surface).
 - **0.3.23.0** — engine 0.3.23 (the built-in metaschemas).
 - **0.3.24.0** — engine 0.3.24 (the Unicode property escapes).
 - **0.3.25.0** — engine 0.3.25 (dialect-gated format/content).
