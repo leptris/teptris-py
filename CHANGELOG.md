@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.3.44.0 (2027-01-01)
+
+- **Engine v0.3.44**: the small-document wave (teptris#284) — the
+  arena's first block is sized for the document instead of a fixed
+  64 KiB malloc/free (`small.toml` parse+free 0.30 → 0.24 us, -23%) and
+  the streaming writer keeps its first eight frames inline in the
+  handle (writer new+feed+finish+free 0.161 → 0.146 us). This binding's
+  `loads()` now borrows a str's UTF-8 buffer directly in the C
+  extension — no wrapper `encode("utf-8")` copy, and the old
+  early-freed keepalive bytes object (a dangling key-view source) is
+  gone. Every engine ref moves in the same PR (family law);
+  version = {engine 0.3.44}.{iteration 0}. No binding API changes.
 ## 0.3.43.0 (2026-12-31)
 
 - **Engine v0.3.43**: the fuzz-lane fixes — `teptris_parse_diagnostics`
