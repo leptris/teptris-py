@@ -157,7 +157,7 @@ class TaploParityTest(unittest.TestCase):
         self.assertIs(req.valid("k = 'not a req'\n"), False)
 
 
-class SotaSurfaceTest(unittest.TestCase):
+class SchemaSurfaceTest(unittest.TestCase):
     """The engine-0.3.22 surface: the unevaluated* annotation model,
     dynamic refs, contentSchema, and the TOML-native local formats."""
 
