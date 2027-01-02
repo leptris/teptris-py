@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.46.0 (2027-01-02)
+
+- **Engine v0.3.46**: the freestanding wasm wave (teptris#288) — the
+  engine gains a freestanding `wasm32-unknown-unknown` build kit
+  (`wasm/`) and an exact int64-vs-double schema comparison without
+  `long double`. This binding's API is unchanged. Every engine ref
+  moves in the same PR (family law); version = {engine 0.3.46}.
+  {iteration 0}. No binding API changes.
+
 ## 0.3.45.0 (2027-01-01)
 
 - **Engine v0.3.45**: the streaming-writer / emit wave (teptris-rs#127,
